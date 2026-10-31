@@ -1043,11 +1043,36 @@ struct PrefixToolsTests {
         try Data("log".utf8).write(to: entry.appending(path: "steamgptk-run.log"))
 
         let prefix = try #require(PrefixStore.all(libraries: [library]).first)
-        try PrefixTools.delete(prefix)
+        let launchers = dir.appending(path: "launchers")
+        let clone = launchers.appending(path: "1574480/runner")
+        try FileManager.default.createDirectory(at: clone, withIntermediateDirectories: true)
+        try Data("Wine cache".utf8).write(to: clone.appending(path: "fixture"))
+        try PrefixTools.delete(prefix, launchers: launchers, libraries: [library])
 
+        #expect(!FileManager.default.fileExists(atPath: clone.path))
         #expect(!FileManager.default.fileExists(atPath: entry.path(percentEncoded: false)))
         // The compatdata directory itself belongs to Steam and stays.
         #expect(FileManager.default.fileExists(atPath: library.compatdata.path(percentEncoded: false)))
+    }
+
+    @Test("Deleting one library's prefix preserves the Wine app shared with another library")
+    func deletePreservesSharedGameRunner() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appending(path: "steamgptk-shared-runner-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let libraries = [SteamLibrary(root: dir.appending(path: "one")),
+                         SteamLibrary(root: dir.appending(path: "two"))]
+        for library in libraries {
+            try fm.createDirectory(at: library.compatdata.appending(path: "220/pfx/drive_c"),
+                                   withIntermediateDirectories: true)
+        }
+        let launchers = dir.appending(path: "launchers")
+        let clone = launchers.appending(path: "220/runner")
+        try fm.createDirectory(at: clone, withIntermediateDirectories: true)
+        let prefix = try #require(PrefixStore.all(libraries: [libraries[0]]).first)
+        try PrefixTools.delete(prefix, launchers: launchers, libraries: libraries)
+        #expect(fm.fileExists(atPath: clone.path))
+        #expect(PrefixStore.all(libraries: libraries).count == 1)
     }
 
     @Test("The proton profile is laid out before wineboot can redirect it")

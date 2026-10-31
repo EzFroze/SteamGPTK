@@ -64,7 +64,7 @@ rc=0
 "$helper" --same-bundle "$work/a" "$work/missing" || rc=$?
 if [ "$rc" = 2 ]; then printf '  ok    read failure cannot report equal\n'; else fails=$((fails + 1)); fi
 
-funcs=$(sed -n '/^bundle_listing() {$/,/^install_bundle$/p' "$source" | sed '$d')
+funcs=$(sed -n '/^bundle_listing() {$/,/^runner_stamp() {$/p' "$source" | sed '$d')
 eval "$funcs"
 mkdir -p "$work/old-helper"
 printf '#!/bin/sh\nexit 2\n' > "$work/old-helper/appinfo"

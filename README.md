@@ -66,6 +66,12 @@ The launch script unifies Wine's account profile with `steamuser`, so Steam's Wi
 
 Steam remains responsible for remote uploads and downloads, and each game must support Steam Cloud. The app's **Steam Cloud paths** row checks installation of profile support; it does not report a completed cloud sync. Exit the game and wait for Steam to finish syncing before continuing on Windows.
 
+## Game Mode and overlay input
+
+The development branch `codex/overlay-input-game-mode` adds a per-game Wine app for macOS Game Mode eligibility and blocks game keyboard/mouse input while the Steam overlay is open. Fullscreen Game Mode activation remains a manual verification step on the target macOS version; it is not an FPS guarantee. The normal HL2 profile still applies.
+
+After installing a build from that branch, quit Steam and games and use **Install / Repair** to update the Unix bridge and launcher. Existing launch options retain priority. An explicit `WINEDLLPATH` uses the previous launcher; `STEAMGPTK_GAME_MODE=0` also selects it for comparison. Neither option disables the HL2 profile. See the [local test checklist](docs/OVERLAY_GAME_MODE_TEST.ru.md).
+
 ## Build from source
 
 Install Apple's Command Line Tools (`xcode-select --install`) or Xcode with Swift 6.2 or newer, and install CMake. If you already use Homebrew, `brew install cmake` is sufficient. A full Xcode installation is another supported toolchain; this project does not install Homebrew for you.
@@ -79,7 +85,7 @@ open out/SteamGPTK.app
 
 The default `main` branch contains SteamGPTK. Use a checkout path without spaces when building the native module.
 
-The build pins Dobby and the bridge payload from SteamGPTK 0.1.2, verifies the archive checksum, compiles the module/UI and produces `out/SteamGPTK.app`. It packages license notices and rejects accidentally staged GPTK renderer binaries. No GPTK image, Wine runtime or patched `ntdll.dll` is packaged with the app. The Wine detour is applied locally to the verified downloaded engine.
+The build pins Dobby and the PE bridge payload from SteamGPTK 0.1.2, verifies download checksums, and rebuilds the x86_64 Unix Steam bridge from pinned Proton sources and Wine 11.15 headers, linked against the free Sikarugir Wine 11 ntdll. It needs Rosetta 2 to run the bridge regression check; no CrossOver or MinGW is required. The module/UI build produces `out/SteamGPTK.app`. It packages license notices and rejects accidentally staged GPTK renderer binaries. No GPTK image, Wine runtime or patched `ntdll.dll` is packaged with the app. The Wine detour is applied locally to the verified downloaded engine.
 
 `NP_UI_SDK=/path/to/MacOSX.sdk` overrides SDK selection. `NP_UI_BUILD_DIR=/path/to/cache` overrides the Swift build cache. The script uses the installed macOS 26.5 SDK when available, to support Command Line Tools installations without the SwiftUI macro plugin.
 

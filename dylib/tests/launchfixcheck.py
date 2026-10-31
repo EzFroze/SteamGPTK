@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the real launch helpers against temporary prefixes; no Steam or Wine is started."""
 import os
+import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -29,7 +30,7 @@ class LaunchFixes(unittest.TestCase):
     def run_helpers(self, names, body, **env):
         functions = []
         for name in names:
-            pattern = r'\(\) \(\n.*?^\)\n' if name == 'install_bundle' else r'\(\) \{\n.*?^\}\n'
+            pattern = r'\(\) \(\n.*?^\)\n' if name in ['install_bundle', 'install_game_runner'] else r'\(\) \{\n.*?^\}\n'
             match = re.search(r'^' + re.escape(name) + pattern, SOURCE, re.M | re.S)
             self.assertIsNotNone(match, 'missing launch helper: ' + name)
             functions.append(match.group())
@@ -182,6 +183,118 @@ if install_bundle; then echo 'unexpected success'; exit 1; fi
 ''', **env)
         self.assertEqual((app / 'Contents/Info.plist').read_text(), 'old plist')
         self.assertFalse(list(app.parent.glob('.backup.*')))
+
+
+    def game_runner_fixture(self):
+        env = self.bundle_fixture()
+        root = self.root / 'runner'
+        unix = root / 'lib/wine/x86_64-unix'
+        unix.mkdir(parents=True)
+        (root / 'lib/wine/i386-windows').mkdir()
+        (root / 'lib/wine/i386-windows/lsteamclient.dll').write_text('patched32')
+        (unix / 'wine').write_text('#!/bin/sh\nprintf loader\n')
+        (unix / 'wine').chmod(0o755)
+        (unix / 'ntdll.so').write_text('ntdll')
+        (unix / 'lsteamclient.so').write_text('bridge1')
+        (root / 'Frameworks/renderer').mkdir(parents=True)
+        (root / 'Frameworks/renderer/d9vk').write_text('renderer')
+        stage = Path(env['loader_stage'])
+        (stage / 'Contents/Resources/en.lproj').mkdir(parents=True)
+        (stage / 'Contents/Resources/en.lproj/InfoPlist.strings').write_text('Half-Life 2')
+        runner = Path(env['loader_root']) / 'runner'
+        env.update(wine_unix=str(unix), game_runner=str(runner),
+                   game_app=str(runner / 'lib/wine/x86_64-unix/wine.app'),
+                   loader_contents=str(stage / 'Contents'), loader_res=str(stage / 'Contents/Resources'))
+        return env
+
+    def install_game(self, env, body='install_game_runner'):
+        return self.run_helpers(['bundle_listing', 'bundle_matches', 'runner_stamp', 'install_game_runner'], body, **env)
+
+    def test_game_app_metadata_and_explicit_legacy_routes(self):
+        env = self.game_runner_fixture()
+        start = SOURCE.index('\ngame_runner=""\n')
+        end = SOURCE.index('\nPLIST\n', start) + len('\nPLIST\n')
+        setup = SOURCE[start:end]
+        for manual, mode, expected in [('', '1', 'wine'), ('/Custom DLLs', '1', 'launcher'), ('', '0', 'launcher')]:
+            with self.subTest(manual=manual, mode=mode):
+                self.run_helpers([], setup, **env, user_dllpath=manual, STEAMGPTK_GAME_MODE=mode,
+                                 app_id='220', game_name='Half-Life 2', game_name_xml='Half-Life 2')
+                info = plistlib.loads((Path(env['loader_contents']) / 'Info.plist').read_bytes())
+                self.assertEqual(info['CFBundleExecutable'], expected)
+                self.assertEqual(info['CFBundleIdentifier'], 'com.steamgptk.launcher.220')
+                self.assertEqual(info['LSApplicationCategoryType'], 'public.app-category.games')
+                if expected == 'wine':
+                    self.assertTrue(info['LSUIElement'])
+                    self.assertTrue(info['LSHasLocalizedDisplayName'])
+                    self.assertIn('Half-Life 2', (Path(env['loader_res']) / 'en.lproj/InfoPlist.strings').read_text())
+
+    def test_free_wine_game_app_layout_and_cache_reuse(self):
+        env = self.game_runner_fixture()
+        self.install_game(env)
+        app = Path(env['game_app'])
+        wine = app / 'Contents/MacOS/wine'
+        self.assertEqual((app / 'Contents/MacOS/ntdll.so').resolve().read_text(), 'ntdll')
+        self.assertEqual((Path(env['game_runner']) / 'Frameworks/renderer/d9vk').read_text(), 'renderer')
+        bridge = Path(env['game_runner']) / 'lib/wine/i386-windows/lsteamclient.dll'
+        self.assertEqual(bridge.read_text(), 'patched32')
+        before = wine.stat().st_ino, (app / 'Contents/Info.plist').stat().st_mtime_ns
+        # staging metadata is regenerated on every launch, including cache hits.
+        Path(env['loader_contents']).mkdir(parents=True)
+        (Path(env['loader_contents']) / 'Info.plist').write_text('fixture plist')
+        Path(env['loader_res']).mkdir()
+        (Path(env['loader_res']) / 'en.lproj').mkdir()
+        (Path(env['loader_res']) / 'en.lproj/InfoPlist.strings').write_text('Half-Life 2')
+        self.install_game(env)
+        self.assertEqual((wine.stat().st_ino, (app / 'Contents/Info.plist').stat().st_mtime_ns), before)
+
+    def test_game_runner_refreshes_after_bridge_repair(self):
+        env = self.game_runner_fixture()
+        self.install_game(env)
+        bridge = Path(env['wine_unix']) / 'lsteamclient.so'
+        bridge.write_text('bridge2')
+        Path(env['loader_contents']).mkdir(parents=True)
+        (Path(env['loader_contents']) / 'Info.plist').write_text('fixture plist')
+        Path(env['loader_res']).mkdir()
+        self.install_game(env)
+        self.assertEqual((Path(env['game_runner']) / 'lib/wine/x86_64-unix/lsteamclient.so').read_text(), 'bridge2')
+        self.assertFalse(list(Path(env['loader_root']).glob('.runner-backup.*')))
+
+    def test_failed_game_runner_replacement_preserves_previous_runner(self):
+        env = self.game_runner_fixture()
+        previous = Path(env['game_runner'])
+        previous.mkdir()
+        (previous / 'keep').write_text('old runner')
+        self.install_game(env, '''
+mv() { [ "$1" != "$loader_work/runner" ] || return 1; command mv "$@"; }
+if install_game_runner; then exit 1; fi
+''')
+        self.assertEqual((previous / 'keep').read_text(), 'old runner')
+        self.assertFalse(list(previous.parent.glob('.runner-backup.*')))
+
+    def test_direct_launch_preserves_renderer_cwd_arguments_and_releases_locks(self):
+        env = self.game_runner_fixture()
+        app = Path(env['game_app'])
+        binary = app / 'Contents/MacOS/wine'
+        binary.parent.mkdir(parents=True)
+        binary.write_text('''#!/bin/sh
+/usr/bin/lockf -s -t 0 "$TEST_LOCK" /usr/bin/true || exit 9
+printf '%s\\n' "$@" "$WINELOADER" "$WINEDLLPATH" "$DXVK_CONFIG" "$WINEDLLPATH_D9VK" "$VK_ICD_FILENAMES" "$PWD" > "$CAPTURE"
+''')
+        binary.chmod(0o755)
+        capture = self.root / 'capture'
+        lock = self.root / 'lock'
+        # A shell executable is used as the Wine boundary; no live Wine/game runs.
+        self.run_helpers(['launch_game_runner'], '''
+exec 9>> "$TEST_LOCK"
+/usr/bin/lockf -s -t 0 9
+launch_game_runner 'game with spaces.exe' '--flag=one two'
+''', **env, prefix_steam=str(self.pfx / 'drive_c/Program Files (x86)/Steam'),
+                         shim_exe='steam.exe', game_cwd=str(self.root), TEST_LOCK=str(lock),
+                         CAPTURE=str(capture), DXVK_CONFIG='d3d9.presentInterval = 0',
+                         WINEDLLPATH_D9VK='/Manual Renderer/wine', VK_ICD_FILENAMES='/Manual Driver/icd.json')
+        self.assertEqual(capture.read_text().splitlines(), ['steam.exe', 'game with spaces.exe', '--flag=one two',
+            str(binary), str(self.pfx / 'drive_c/Program Files (x86)/Steam'), 'd3d9.presentInterval = 0',
+            '/Manual Renderer/wine', '/Manual Driver/icd.json', str(self.root)])
 
 
 if __name__ == '__main__':

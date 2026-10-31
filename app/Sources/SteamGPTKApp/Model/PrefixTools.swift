@@ -171,7 +171,11 @@ enum PrefixTools {
         }
     }
 
-    static func delete(_ prefix: WinePrefix) throws {
+    static func delete(
+        _ prefix: WinePrefix,
+        launchers: URL = SupportPaths.launchers,
+        libraries: [SteamLibrary] = PrefixStore.libraries()
+    ) throws {
         guard let claim = PrefixStore.claim(prefix) else {
             throw StepFailure(
                 step: "Delete prefix",
@@ -181,6 +185,13 @@ enum PrefixTools {
         defer { claim.release() }
         try WriteRefused.catching(prefix.root) {
             try FileManager.default.removeItem(at: prefix.root)
+            // The Wine app is shared by AppID across Steam libraries. Keep it
+            // while another prefix can still use it, including an active one.
+            guard !PrefixStore.all(libraries: libraries).contains(where: { $0.appID == prefix.appID }) else { return }
+            let clone = launchers.appending(path: "\(prefix.appID)/runner")
+            if FileManager.default.fileExists(atPath: clone.path) {
+                try FileManager.default.removeItem(at: clone)
+            }
         }
     }
 

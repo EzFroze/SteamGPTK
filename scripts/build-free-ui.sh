@@ -51,6 +51,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     Path('out/free-ui-icons/Assets.car').write_bytes(archive.read(base + 'Assets.car'))
 PY
 make app-payload
+# Replace the seed Unix bridge with the current callback implementation.
+./scripts/build-free-bridge.py
 cp dylib/feats/compat_run.sh app/Sources/SteamGPTKApp/Resources/compat_run.sh
 # shellcheck source=scripts/free-ui-env.sh
 source "$repo_dir/scripts/free-ui-env.sh"

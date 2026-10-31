@@ -112,7 +112,9 @@ elif [ -x "$wine_unix/wine" ]; then
 fi
 
 export WINELOADER WINESERVER
+user_dllpath="${WINEDLLPATH:-}"
 export WINEDLLPATH="$CX_ROOT/lib/wine/x86_64-windows:$wine_unix"
+[ -z "$user_dllpath" ] || export WINEDLLPATH="$user_dllpath:$WINEDLLPATH"
 export PATH="$CX_ROOT/bin:$PATH"
 export DYLD_FALLBACK_LIBRARY_PATH="$CX_ROOT/lib/deps:$CX_ROOT/lib/external:${DYLD_FALLBACK_LIBRARY_PATH:-/usr/lib}"
 # Free-Wine runners (e.g. Sikarugir Wine 11) ship their own environment
@@ -945,8 +947,25 @@ resolve_icon() {
 resolve_icon || true
 [ -n "$icon_arg" ] || echo "no icon resolved, launching without one" >> "$log" 2>&1 || true
 
+game_runner=""
+bundle_exec=launcher
+display_name_xml=$game_name_xml
+localized_arg=""
 uielement_arg=""
-if [ "${STEAMGPTK_HIDE_LAUNCHER_TILE:-0}" = "1" ]; then
+if [ -z "$user_dllpath" ] && [ "${STEAMGPTK_GAME_MODE:-1}" != 0 ]; then
+  game_runner="$loader_root/runner"
+  game_app="$game_runner/lib/wine/${wine_unix##*/}/wine.app"
+  bundle_exec=wine
+  display_name_xml=wine
+  uielement_arg="  <key>LSUIElement</key><true/>"
+  localized_arg="  <key>LSHasLocalizedDisplayName</key><true/>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>"
+  game_name_strings=$(printf '%s' "$game_name" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+  for lproj in en Base; do
+    mkdir -p "$loader_res/$lproj.lproj"
+    printf '"CFBundleDisplayName" = "%s";\n' "$game_name_strings" > "$loader_res/$lproj.lproj/InfoPlist.strings"
+  done
+elif [ "${STEAMGPTK_HIDE_LAUNCHER_TILE:-0}" = "1" ]; then
   uielement_arg="  <key>LSUIElement</key><true/>"
   echo "launcher tile hidden by STEAMGPTK_HIDE_LAUNCHER_TILE" >> "$log" 2>&1 || true
 fi
@@ -956,20 +975,22 @@ cat > "$loader_contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>$game_name_xml</string>
-  <key>CFBundleDisplayName</key><string>$game_name_xml</string>
+  <key>CFBundleDisplayName</key><string>$display_name_xml</string>
   <key>CFBundleIdentifier</key><string>com.steamgptk.launcher.$app_id</string>
-  <key>CFBundleExecutable</key><string>launcher</string>
+  <key>CFBundleExecutable</key><string>$bundle_exec</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 $uielement_arg
+$localized_arg
 $icon_arg
 </dict>
 </plist>
 PLIST
 
+if [ -z "$game_runner" ]; then
 # Invokes macOS Game Mode
 (
   set --
@@ -1023,6 +1044,7 @@ fi
 exec "$WINELOADER" "\$@"
 LAUNCHER
 chmod +x "$loader_macos/launcher"
+fi
 
 np_support="$HOME/Library/Application Support/steamgptk"
 bundle_listing() {
@@ -1099,7 +1121,110 @@ install_bundle() (
   fi
   rm -rf "$loader_work" || true
 )
-install_bundle
+runner_stamp() {
+  # Include individual DLLs: Install / Repair can overwrite a bridge in place
+  # without changing its parent directory's timestamp.
+  find "$CX_ROOT/lib/wine" -exec stat -f '%N %i %z %Fm' {} + > "$loader_work/runner-files" || return 1
+  LC_ALL=C sort "$loader_work/runner-files"
+}
+install_game_runner() (
+  exec 7>> "$loader_root/.lock"
+  /usr/bin/lockf -s -t 30 7 || exit 1
+  trap 'rm -rf "$loader_work"' EXIT
+  stamp=$(runner_stamp) || exit 1
+  contents="$game_app/Contents"
+  if [ "$(cat "$game_runner/.stamp" 2>/dev/null)" = "$stamp" ] &&
+     cmp -s "$loader_contents/Info.plist" "$contents/Info.plist" &&
+     bundle_matches "$loader_res" "$contents/Resources"; then
+    echo "game mode: Wine app unchanged" >> "$log" 2>&1 || true
+    exit 0
+  fi
+  clone="$loader_work/runner"
+  mkdir -p "$clone/lib" || exit 1
+  for f in "$CX_ROOT"/*; do
+    [ "${f##*/}" = lib ] || ln -s "$f" "$clone/${f##*/}" || exit 1
+  done
+  for f in "$CX_ROOT/lib"/*; do
+    [ "${f##*/}" = wine ] || ln -s "$f" "$clone/lib/${f##*/}" || exit 1
+  done
+  cp -cR "$CX_ROOT/lib/wine" "$clone/lib/wine" || exit 1
+  clone_app="$clone/lib/wine/${wine_unix##*/}/wine.app"
+  if [ ! -d "$clone_app" ]; then
+    mkdir -p "$clone_app/Contents/MacOS" || exit 1
+    cp -c "$wine_unix/wine" "$clone_app/Contents/MacOS/wine" || exit 1
+    # Stock Wine's loader also finds ntdll.so next to its executable.
+    for f in "${clone_app%/*}"/*; do
+      case "${f##*/}" in wine|wine.app) continue ;; esac
+      ln -s "../../../${f##*/}" "$clone_app/Contents/MacOS/${f##*/}" || exit 1
+    done
+  fi
+  rm -rf "$clone_app/Contents/_CodeSignature" "$clone_app/Contents/Resources" || exit 1
+  cp -R "$loader_res" "$clone_app/Contents/Resources" || exit 1
+  cp "$loader_contents/Info.plist" "$clone_app/Contents/Info.plist" || exit 1
+  printf '%s\n' "$stamp" > "$clone/.stamp" || exit 1
+  # Prepare everything before moving the live cache. A failed move restores it.
+  runner_identity=$(stat -f '%d:%i' "$clone") || exit 1
+  runner_backup=$(mktemp -d "$loader_root/.runner-backup.XXXXXX") || exit 1
+  # shellcheck disable=SC2329 # invoked by the EXIT trap
+  finish_game_runner() {
+    result=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    installed_identity=$(stat -f '%d:%i' "$game_runner" 2>/dev/null) || installed_identity=""
+    if [ "$installed_identity" = "$runner_identity" ]; then
+      rm -rf "$runner_backup/runner" || result=1
+    elif [ -e "$runner_backup/runner" ] && [ ! -e "$game_runner" ]; then
+      mv "$runner_backup/runner" "$game_runner" || result=1
+    fi
+    if [ ! -e "$runner_backup/runner" ]; then
+      rmdir "$runner_backup" 2>/dev/null || true
+    fi
+    rm -rf "$loader_work" || true
+    exit "$result"
+  }
+  trap 'finish_game_runner' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ -e "$game_runner" ] || [ -L "$game_runner" ]; then
+    mv "$game_runner" "$runner_backup/runner" || exit 1
+  fi
+  mv "$clone" "$game_runner" || exit 1
+  /usr/bin/tmutil addexclusion "$game_runner" >> "$log" 2>&1 || true
+  for b in "$loader_root"/*.app "$loader_root"/.[!.]*.app; do
+    if [ -e "$b" ] || [ -L "$b" ]; then rm -rf "$b" || true; fi
+  done
+  echo "game mode: Wine app updated at $game_app" >> "$log" 2>&1 || true
+)
+launch_game_runner() {
+  exec 8>&- 9>&-
+  # Keep HL2's prefix-local 32-bit bridge ahead of Wine's automatic DLL paths.
+  # Do not point at the original runner: Wine must discover the private clone.
+  export WINEDLLPATH="$prefix_steam"
+  # Free Wine 11 uses this for child Windows processes too; keep them in the app.
+  export WINELOADER="$game_app/Contents/MacOS/wine"
+  inserts="$STEAM_DYLD_INSERT_LIBRARIES"
+  shim="$HOME/Library/Application Support/steamgptk/overlay-shim.dylib"
+  if [ -f "$shim" ]; then
+    inserts="$shim${inserts:+:$inserts}"
+    export STEAMGPTK_OVERLAY_SHIM="$shim" NOTPROTON_OVERLAY_SHIM="$shim"
+  fi
+  if [ -n "$inserts" ]; then
+    export DYLD_INSERT_LIBRARIES="$inserts"
+  else
+    unset DYLD_INSERT_LIBRARIES
+  fi
+  [ -z "$game_cwd" ] || cd "$game_cwd" || exit 1
+  exec "$WINELOADER" "$shim_exe" "$@"
+}
+
+if [ -z "$game_runner" ]; then
+  install_bundle
+elif ! install_game_runner; then
+  echo "game mode: failed to prepare Wine app; previous cache preserved" >> "$log" 2>&1 || true
+  show_alert "Couldn't start the game" "SteamGPTK could not prepare this game's Wine app. Check steamgptk-run.log for details."
+  exit 1
+fi
 
 wine_helpers='winedevice\.exe|services\.exe|plugplay\.exe|svchost\.exe'
 wine_helpers="$wine_helpers|rpcss\.exe|explorer\.exe|steam\.exe"
@@ -1223,6 +1348,7 @@ else
 fi
 
 
+if [ -z "$game_runner" ]; then
 set -- --args "$shim_exe" "$@"
 for name in $(env | sed -nE 's/^(Steam[A-Za-z0-9]*|SikarugirApp[A-Za-z0-9]*|GST_PLUGIN_PATH|VK_DRIVER_FILES|VK_ICD_FILENAMES|WINEBOOT_HIDE_DIALOG|WINEESYNC|(CX_GRAPHICS|CX_D3DMETAL|CX_APPLEGPT|CX_FWD|WINEDLLPATH_|D3DM_|DXMT_|DXVK_|MVK_|MTL_|ROSETTA_)[A-Z0-9_]*)=.*/\1/p'); do
   eval "value=\$$name"
@@ -1246,6 +1372,9 @@ set -- \
   --env STEAM_COMPAT_APP_ID="$STEAM_COMPAT_APP_ID" \
   --env STEAM_DYLD_INSERT_LIBRARIES="$STEAM_DYLD_INSERT_LIBRARIES" \
   --env STEAMGPTK_GAME_CWD="$game_cwd" "$@"
+else
+  loader_app="$game_app"
+fi
 lsregister="/System/Library/Frameworks/CoreServices.framework/Versions/A"
 lsregister="$lsregister/Frameworks/LaunchServices.framework/Support/lsregister"
 registered="$loader_root/.launchservices-registered"
@@ -1254,7 +1383,11 @@ if [ ! -f "$registered" ] || [ "$loader_app/Contents/Info.plist" -nt "$registere
     touch "$registered" 2>/dev/null || true
   fi
 fi
-(exec 8>&- 9>&-; exec open -n -W -a "$loader_app" "$@") >> "$log" 2>&1 &
+if [ -n "$game_runner" ]; then
+  launch_game_runner "$@" > "$loader_root/steamgptk-wine.log" 2>&1 &
+else
+  (exec 8>&- 9>&-; exec open -n -W -a "$loader_app" "$@") >> "$log" 2>&1 &
+fi
 open_pid=$!
 status=0
 seen=0
