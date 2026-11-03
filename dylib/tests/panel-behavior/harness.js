@@ -16,7 +16,7 @@ const expand = s => s.replace(/[\u0001-\u0008]/g, c => {
 
 const mk = (type, props) => ({ type, props });
 const react = { jsx: mk, jsxs: mk, Fragment: 'Fragment' };
-const barrel = { XY: 'Section', m: 'Dropdown', Yh: 'Toggle' };
+const barrel = { XY: 'Section', m: 'Dropdown', Yh: 'Toggle', D0: 'Field', $n: 'Button' };
 
 // The two shapes take the payload in different forms and bind different names, which
 // is the whole of the difference between them.
@@ -25,18 +25,20 @@ const FORMS = {
   statement: { arg: 'statement', react: 'R0', barrel: 'B0' },
 };
 
-function panel(emit, form) {
+function panel(emit, form, dialogs = []) {
   const raw = execFileSync(emit, [form], { encoding: 'utf8' }).trim();
   const src = form === 'component'
     ? 'var ' + raw.replace(/,$/, '')
     : expand(raw).replace(/;$/, '');
   const f = FORMS[form];
   const written = [];
+  const requests = [];
   const SteamClient = {
+    System: { OpenFileDialog: q => { requests.push(q); return Promise.resolve(dialogs.shift()); } },
     Apps: { SetAppLaunchOptions: (appid, opts) => written.push({ appid, opts }) },
   };
   const build = new Function(f.react, f.barrel, 'SteamClient', src + '\nreturn MSCXOpts;');
-  return { render: build(react, barrel, SteamClient), written };
+  return { render: build(react, barrel, SteamClient), written, requests };
 }
 
 // Function components are resolved rather than recorded, so a check sees the nodes the

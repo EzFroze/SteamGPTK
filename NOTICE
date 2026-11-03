@@ -52,7 +52,7 @@ included in the repository or app archive. Apple's terms apply to those files.
 Dobby is statically linked into the SteamGPTK module (Apache-2.0):
 https://github.com/jmpews/Dobby/tree/5dfc8546954ce3b3198132ab13fddb89ee92cdd7
 
-Overlay input and Game Mode port (development branch, 2026-10-31)
+Overlay input and Game Mode port (SteamGPTK 0.2.4, 2026-10-31)
 ===============================================================
 Selectively adapted from NotProtonNot/NotProton commits 9470a2a, 8c2a9b3,
 and 4dfe576 under their existing component licenses. The free Unix bridge
@@ -62,3 +62,12 @@ https://github.com/wine-mirror/wine/tree/2df1ee28039cf84776eb1421ed90bd154cebb65
 Wine headers retain their LGPL notices. The corresponding source and pinned
 build recipe are available from scripts/build-free-bridge.py; the seed PE
 bridges remain unchanged. No Apple GPTK files or Wine runtime are bundled.
+
+Executable selection and game icon fixes (SteamGPTK 0.2.4, 2026-11-03)
+===================================================================
+Selectively adapted from NotProtonNot/NotProton commits
+0d6f6e08da51c2f0f887ea036c7073fc6bd47f0b (Logan / LaganYT),
+675c1bb6eb98e2bc5d9fba18cc5e9c4c580bab82 (NotProtonNot), and
+22fcedf939b7b83fe88a07371281c6466c6d1795 (rapheljr), under the
+existing component licenses. Launch-option handling is adapted to the
+SteamGPTK compatibility panel and free Wine launcher.

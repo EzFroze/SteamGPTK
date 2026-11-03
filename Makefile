@@ -59,7 +59,7 @@ DEPS := $(OBJS:.o=.d)
 .PHONY: all clean rebuild dobby deploy dylib-install sigcheck app-payload app app-zip \
         anchorcheck sigdb-fixtures webpatch-fixtures peicon-fixtures panel-behavior app-tests \
         tests-list overlay-shim overlay-shim-install overlay-shim-tests \
-        overlay-shim-bench iconmaker icon \
+        overlay-shim-bench iconmaker iconcheck icon \
         appinfo helpers-install ntdll-resolve bridge runcheck compatcheck \
         compatsvc-check scriptcheck profilecheck gamecheck activatecheck
 
@@ -286,6 +286,7 @@ panel-behavior:
 	  $(PANEL_TESTS)/emit.c && \
 	node $(PANEL_TESTS)/behavior.js $(OUT_DIR)/panel-emit && \
 	node $(PANEL_TESTS)/switching.js $(OUT_DIR)/panel-emit && \
+	node $(PANEL_TESTS)/executable.js $(OUT_DIR)/panel-emit && \
 	echo "==> panel behavior: renders as expected, no stale arguments"
 
 CX_ROOT ?= /Applications/CrossOver Preview.app
@@ -391,6 +392,9 @@ overlay-shim-bench:
 	done
 
 ICONMAKER := $(OUT_DIR)/iconmaker
+
+iconcheck: $(ICONMAKER)
+	python3 dylib/tests/iconcheck.py $(ICONMAKER)
 
 iconmaker: $(ICONMAKER)
 

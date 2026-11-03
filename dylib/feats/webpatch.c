@@ -105,7 +105,80 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     return 1;
 }
 
-// CrossOver options panel. Not in great shape, but it'll do
+// SteamGPTK compatibility options. Executable picker adapted from upstream 0d6f6e0.
+#define NP_CX_LAUNCH_PARSE \
+    "E=(()=>{let i=0,c=[];const cs=[c]," \
+    "qs=x=>{while(i<o.length&&o[i]!==x)i+=x!==\"'\"&&o[i]==='\\\\'?2:1;i++}," \
+    "nest=(a,b)=>{for(let d=1;i<o.length&&d;){const x=o[i++];" \
+    "if(x==='\\\\')i++;else if(\"'\\\"`\".includes(x))qs(x);else if(x===a)d++;else if(x===b)d--}}," \
+    "wd=()=>{const s=i;let v=\"\",q=0,l=1;while(i<o.length){const x=o[i];" \
+    "if(q===39){if(x===\"'\")q=0;else v+=x;i++;continue}" \
+    "if(x==='\\\\'){const n=o[i+1]||\"\";if(q&&!'\"\\\\$`\\n'.includes(n)){v+=x;i++;continue}" \
+    "if(n!=='\\n')v+=n;i+=2;continue}" \
+    "if(x==='\"'){q=q?0:34;i++;continue}" \
+    "if(!q&&' \\t\\n;&|<>()'.includes(x))break;" \
+    "if(!q&&x===\"'\"){q=39;i++;continue}" \
+    "if(x==='`'){l=0;i++;qs(x);continue}" \
+    "if(x==='$'){l=0;const n=o[i+1];if(n==='('||n==='{'){i+=2;nest(n,n==='('?')':'}');continue}}" \
+    "v+=x;i++}return{start:s,end:i,value:l?v:null}};" \
+    "while(i<o.length){const x=o[i],r=/^(<<-|<<|>>|<&|>&|<>|>\\||&>>|&>|<|>)/.exec(o.slice(i));" \
+    "if(x===' '||x==='\\t')i++;" \
+    "else if(x==='\\\\'&&o[i+1]==='\\n')i+=2;" \
+    "else if(x==='#')while(i<o.length&&o[i]!=='\\n')i++;" \
+    "else if(r)i+=r[0].length;" \
+    "else if(';&|\\n()'.includes(x)){i++;cs.push(c=[])}" \
+    "else{const w=wd();if(!c.length&&/^(if|then|else|elif|do|while|until|!|\\{)$/" \
+    ".test(o.slice(w.start,w.end)))cs.push(c=[]);else c.push(w)}}" \
+    "const m=w=>/%command%/i.test(o.slice(w.start,w.end)),G=cs.find(c=>c.some(m));" \
+    "if(!G)return{p:0,e:(cs[0]||[]).filter(w=>/^[A-Za-z_]\\w*=/.test(o.slice(w.start,w.end))),ev:0};" \
+    /* "env FOO=bar %command%" is how a launch option carries a variable here, since Steam
+       runs /usr/bin/env, which assigns and then execs. Reading from after that word is
+       what lets the panel see those values, and write a new one inside the env call
+       rather than in front of it, where it would travel as an argument. */ \
+    "const ev=w=>/^(\\/usr\\/bin\\/)?env$/.test(o.slice(w.start,w.end))," \
+    "as=w=>/^[A-Za-z_]\\w*=/.test(o.slice(w.start,w.end))," \
+    "a=G.length>1&&/^(exec|command)$/.test(o.slice(G[0].start,G[0].end))?1:0," \
+    "b=a+(G.length>a+1&&ev(G[a])&&(as(G[a+1])||m(G[a+1]))?1:0);" \
+    "return{p:G[b].start,e:G.slice(b).filter(as),ev:b>a,c:G.find(m)}})(),"
+
+#define NP_CX_LAUNCH \
+    "(o,id)=>{const " NP_CX_LAUNCH_PARSE \
+    "alias=k=>k.startsWith(\"STEAMGPTK_\")?\"NOTPROTON_\"+k.slice(10):k," \
+    "g=k=>{for(const n of [k,alias(k)]){const p=E.e.filter(w=>o.startsWith(n+\"=\",w.start)).pop();if(p)return p.value===null?o.slice(p.start+n.length+1,p.end):p.value.slice(n.length+1)}return\"\"}," \
+    "qv=v=>/^[\\w.,:=\\/+@%-]*$/.test(v)?v:\"'\"+v.replace(/'/g,\"'\\\\''\")+\"'\"," \
+    "s=ps=>{const add=ps.filter(p=>p[1]).map(p=>p[0]+\"=\"+qv(p[1])).join(\" \");let r=\"\",at=0;" \
+    "E.e.forEach(w=>{if(ps.some(p=>[p[0],alias(p[0])].some(k=>o.startsWith(k+\"=\",w.start)))){r+=o.slice(at,w.start);at=w.end;while(o[at]===\" \"||o[at]===\"\\t\")at++}});r+=o.slice(at);" \
+    "if(add){if(!/%command%/i.test(r))r=\"env \"+add+\" %command%\"+(r.trim()?\" \"+r:\"\");else r=r.slice(0,E.p)+(E.ev?\"\":\"env \")+add+\" \"+r.slice(E.p)}" \
+    "SteamClient.Apps.SetAppLaunchOptions(id,r.trim()===\"%command%\"?\"\":r)};return{g,s,c:E.c}}"
+
+#define NP_CX_TARGET \
+    "(o,id,home)=>{" \
+    "const q=v=>\"'\"+v.replace(/'/g,\"'\\\\''\").replace(/%(?=command%)/gi,\"%'\\\"\\\"'\")+\"'\"," \
+    "h=\"sh -c \"+q('exe=$1 dir=$2 found= prev=; shift 2; for arg in \"$@\"; do shift; '+" \
+    "'if [ -z \"$found\" ] && [ \"$prev\" = waitforexitandrun ]; then arg=$exe found=1; fi; prev=$arg; set -- \"$@\" \"$arg\"; done; '+" \
+    "'if [ \"$found\" ]; then export STEAMGPTK_CUSTOM_EXECUTABLE=$exe; cd \"${dir:-${exe%/*}/}\" || exit; fi; exec \"$@\"')+\" sh \"," \
+    "at=o.indexOf(h)," \
+    "m=at<0?null:/^('(?:[^']|'\\\\''|'\"\"')*') ('(?:[^']|'\\\\''|'\"\"')*') %command%/.exec(o.slice(at+h.length))," \
+    "rd=v=>v.slice(1,-1).replace(/'\\\\''|'\"\"'/g,x=>x[1]===\"\\\\\"?\"'\":\"\")," \
+    "b=m?o.slice(0,at)+\"%command%\"+o.slice(at+h.length+m[0].length):o;" \
+    "return{home,ex:m?rd(m[1]):\"\",sd:m?rd(m[2]):\"\",write:(e,d)=>{" \
+    "const B=/%command%/i.test(b)?b:\"%command%\"+(b.trim()?\" \"+b:\"\"),c=MSCXLaunch(B,id).c;" \
+    "if(!c||!/^%command%$/i.test(B.slice(c.start,c.end)))return;" \
+    "const r=B.slice(0,c.start)+(e?h+q(e)+\" \"+q(d)+\" %command%\":\"%command%\")+B.slice(c.end);" \
+    "SteamClient.Apps.SetAppLaunchOptions(id,r.trim()===\"%command%\"?\"\":r)}}}"
+
+#define NP_CX_EXECUTABLE(RT, BARREL) \
+    "pk=(q,f)=>SteamClient.System.OpenFileDialog(q).then(p=>p&&f(p),()=>{})," \
+    "bt=(l,f,k)=>(0," RT ".jsx)(" BARREL ".$n,{className:\"MSCXSetBtn\",onClick:f,children:l},k)," \
+    "xf=(k,l,d,children)=>(0," RT ".jsx)(" BARREL ".D0,{label:l,description:d,childrenContainerWidth:\"min\",children:(0," RT ".jsx)(\"div\",{className:\"MSCXBtns\",children})},k)," \
+    "ex=X.ex,exd=ex.replace(/\\/[^\\/]*$/,\"\")||\"/\",sd=X.sd||exd," \
+    "exe=(ours||ex)&&(0," RT ".jsxs)(" BARREL ".XY,{label:\"Launch Executable\",children:[" \
+    "xf(\"target\",\"Executable\",ex||undefined,[ex&&bt(\"Remove\",()=>X.write(\"\",\"\"),\"remove\")," \
+    "ours&&bt(\"Browse...\",()=>pk({strTitle:\"Choose a Program to Launch\",rgFilters:[{strFileTypeName:\"Windows Programs (*.exe, *.bat)\",rFilePatterns:[\"*.exe\",\"*.bat\"],bUseAsDefault:!0}],strInitialFile:ex||t.strInstallFolder||\"\"},p=>X.write(p,\"\")),\"pick\")])," \
+    "ours&&ex&&xf(\"dir\",\"Start Executable From\",sd,[sd!==exd&&bt(\"Reset\",()=>X.write(ex,\"\"),\"reset\")," \
+    "bt(\"Browse...\",()=>pk({strTitle:\"Choose Start Directory\",strInitialFile:sd,bChooseDirectory:!0},p=>{const n=p.replace(/\\/+$/,\"\")||\"/\";X.write(ex,n===exd?\"\":n)}),\"pick\")])]},\"exe\"),"
+
+
 #define NP_CX_OPTIONS_CSS \
     "\".MSCXPanel{margin-top:10px}" \
     ".MSCXPanel .MSCXRow{display:flex;flex-direction:row;padding:9px;margin:0;" \
@@ -116,12 +189,10 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
 #define NP_CX_OPTIONS_BODY(ARG, RT, BARREL) \
     ARG "=>{" \
     "const t=" ARG ".details,o=t.strLaunchOptions||\"\"," \
-    "L=k=>k.indexOf(\"STEAMGPTK_\")===0?\"NOTPROTON_\"+k.slice(10):k," \
-    "g=k=>{for(const n of [k,L(k)]){const p=o.split(\" \").find(x=>x.indexOf(n+\"=\")===0);" \
-    "if(p)return p.slice(n.length+1)}return\"\"}," \
-    "s=ps=>{const a=o.split(\" \").filter(x=>x&&!ps.some(p=>[p[0],L(p[0])].some(k=>x.indexOf(k+\"=\")===0)));" \
-    "ps.forEach(p=>{if(p[1])a.unshift(p[0]+\"=\"+p[1])});" \
-    "SteamClient.Apps.SetAppLaunchOptions(t.unAppID,a.join(\" \"))}," \
+    "MSCXLaunch=" NP_CX_LAUNCH ",lx=MSCXLaunch(o,t.unAppID),g=lx.g,s=lx.s," \
+    "ours=!t.strCompatToolName||[\"steamgptk-proton\",\"notproton-proton\"].includes(t.strCompatToolName)," \
+    "X=(" NP_CX_TARGET ")(o,t.unAppID,t.strInstallFolder||\"\")," \
+    NP_CX_EXECUTABLE(RT, BARREL) \
     "T=(ks,l,on,off)=>(0," RT ".jsx)(" BARREL ".Yh,{className:\"MSCXRow\",label:l," \
     "checked:g(ks[0])===on," \
     "onChange:v=>s(ks.map(k=>[k,v?on:(off||\"\")]))},ks[0])," \
@@ -165,7 +236,7 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "selectedOption:sw?(0===cf.indexOf(F)?cf.slice(F.length):\"2.0\"):\"\"," \
     "onChange:v=>s(v.data?[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"1\"],[\"DXMT_CONFIG\",F+v.data]]" \
     ":[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"\"],[\"DXMT_CONFIG\",\"\"]])})},\"usf\")" \
-    "]})})}"
+    ",exe]})})}"
 
 #define NP_CX_OPTIONS_COMPONENT \
     "MSCXOpts=" NP_CX_OPTIONS_BODY("e", "i", "c") ","

@@ -68,9 +68,13 @@ Steam remains responsible for remote uploads and downloads, and each game must s
 
 ## Game Mode and overlay input
 
-The development branch `codex/overlay-input-game-mode` adds a per-game Wine app for macOS Game Mode eligibility and blocks game keyboard/mouse input while the Steam overlay is open. Fullscreen Game Mode activation remains a manual verification step on the target macOS version; it is not an FPS guarantee. The normal HL2 profile still applies.
+Version 0.2.4 adds a per-game Wine app for macOS Game Mode eligibility and blocks game keyboard/mouse input while the Steam overlay is open. Fullscreen Game Mode activation remains a manual verification step on the target macOS version; it is not an FPS guarantee. The normal HL2 profile still applies.
 
-After installing a build from that branch, quit Steam and games and use **Install / Repair** to update the Unix bridge and launcher. Existing launch options retain priority. An explicit `WINEDLLPATH` uses the previous launcher; `STEAMGPTK_GAME_MODE=0` also selects it for comparison. Neither option disables the HL2 profile. See the [local test checklist](docs/OVERLAY_GAME_MODE_TEST.ru.md).
+After updating, quit Steam and games and use **Install / Repair** to update the Unix bridge and launcher. Existing launch options retain priority. An explicit `WINEDLLPATH` uses the previous launcher; `STEAMGPTK_GAME_MODE=0` also selects it for comparison. Neither option disables the HL2 profile. See the [local test checklist](docs/OVERLAY_GAME_MODE_TEST.ru.md).
+
+## Choose a different game executable
+
+In Steam, open **Properties → Compatibility → Launch Executable → Browse...** and select an `.exe` or `.bat`, for example a mod launcher. SteamGPTK starts it from its own folder; **Start Executable From** lets you choose another working directory. **Remove** restores the original game executable. The selection is stored in Steam's per-game launch options and survives Install / Repair. Graphics controls preserve the selected file and other launch options.
 
 ## Build from source
 

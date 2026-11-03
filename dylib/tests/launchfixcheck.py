@@ -39,6 +39,40 @@ class LaunchFixes(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.strip()
 
+    def test_custom_game_outside_install_folder_still_uses_game_launcher(self):
+        for verb, target, expected in [('waitforexitandrun', '/mods/game.exe', 'yes'),
+                                        ('run', '/mods/game.exe', 'no'),
+                                        ('waitforexitandrun', '/redist/setup.exe', 'no'),
+                                        ('waitforexitandrun', '/games/hl2.exe', 'yes')]:
+            with self.subTest(verb=verb, target=target):
+                got = self.run_helpers(['is_foreground_target'],
+                    'if is_foreground_target; then echo yes; else echo no; fi',
+                    verb=verb, target=target, STEAM_COMPAT_INSTALL_PATH='/games',
+                    STEAMGPTK_CUSTOM_EXECUTABLE='/mods/game.exe')
+                self.assertEqual(got, expected)
+
+    def test_unreadable_client_icon_falls_back_in_the_same_launch(self):
+        client = self.root / 'client'
+        art = client / 'appcache/librarycache/220'
+        art.mkdir(parents=True)
+        (art / 'library_capsule.jpg').write_text('capsule art')
+        loader = self.root / 'launcher'
+        loader.mkdir()
+        (loader / 'clienticon-abc.ico').write_text('bad ico')
+        resources = loader / 'Resources'
+        resources.mkdir()
+        support = self.root / 'Library/Application Support/steamgptk'
+        support.mkdir(parents=True)
+        maker = support / 'iconmaker'
+        maker.write_text('#!/bin/sh\ncase "$1" in *.ico) exit 1;; esac\n/bin/cp "$1" "$2"\n')
+        maker.chmod(0o755)
+        self.run_helpers(['resolve_icon'], 'resolve_icon', HOME=str(self.root),
+            client_root=str(client), loader_root=str(loader), loader_res=str(resources),
+            app_id='220', target='', meta_clienticon='abc', meta_icon='')
+        self.assertTrue((resources / 'game.icns').exists(), 'no fallback game icon was produced')
+        self.assertEqual((resources / 'game.icns').read_text(), 'capsule art')
+        self.assertFalse((loader / 'clienticon-abc.ico').exists())
+
     def test_native_visual_cpp_only_and_manual_override_order(self):
         windows = self.pfx / 'drive_c/windows/system32'
         (windows / 'msvcp140.dll').write_bytes(b'X' * 64 + b'Wine builtin DLL')

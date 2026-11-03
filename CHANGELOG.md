@@ -1,3 +1,12 @@
+# SteamGPTK 0.2.4 — 2026-11-03
+
+- Choose another `.exe` / `.bat` and working directory from Steam's Compatibility page; remove the choice to restore the default launch.
+- Preserve quoted paths, custom executable wrappers and game arguments when changing graphics controls; keep legacy option migration.
+- Decode usable ICO entries even if another entry is unsupported, and fall back to Steam artwork immediately after a corrupt client icon.
+- Block game keyboard, mouse and scroll input while Steam Overlay is active; restore input on close through the rebuilt Unix Steam bridge.
+- Launch the free Wine engine from a per-game app bundle for macOS Game Mode eligibility, with transactional APFS clone refresh and legacy-launcher fallback.
+- Keep Wine/GPTK, the automatic HL2 profile, manual overrides, cloud paths and shader caches.
+
 # SteamGPTK 0.2.3 — 2026-10-29
 
 - Selectively port launch, Steam integration and Metal overlay fixes from NotProton through `a479c84`, preserving the free Wine/GPTK runtime and automatic HL2 profile.

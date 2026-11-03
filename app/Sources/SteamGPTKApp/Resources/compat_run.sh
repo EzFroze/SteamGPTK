@@ -812,11 +812,18 @@ trap - EXIT
 echo "launch_env=$launch_env" >> "$log" 2>&1 || true
 echo "=== launching ($verb): $WINELOADER $* ===" >> "$log" 2>&1 || true
 
+is_foreground_target() {
+  if [ "$verb" = waitforexitandrun ] && [ -n "$STEAMGPTK_CUSTOM_EXECUTABLE" ] &&
+     [ "$target" = "$STEAMGPTK_CUSTOM_EXECUTABLE" ]; then
+    return 0
+  fi
+  case "$target" in
+    "$STEAM_COMPAT_INSTALL_PATH"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 target="$1"
-case "$target" in
-  "$STEAM_COMPAT_INSTALL_PATH"/*) foreground=1 ;;
-  *) foreground=0 ;;
-esac
+if is_foreground_target; then foreground=1; else foreground=0; fi
 
 if [ "$foreground" = 0 ]; then
   echo "=== running helper on raw loader: $* ===" >> "$log" 2>&1 || true
@@ -877,6 +884,7 @@ resolve_icon() {
   iconmaker="$HOME/Library/Application Support/steamgptk/iconmaker"
   art_dir="$client_root/appcache/librarycache/$app_id"
   art=""
+  ico=""
   if [ -n "$meta_clienticon" ]; then
     ico="$loader_root/clienticon-$meta_clienticon.ico"
     absent="$loader_root/clienticon-$meta_clienticon.absent"
@@ -909,7 +917,7 @@ resolve_icon() {
   fi
   # Capsule art (horrible) fallback if no icon at all exists...
   if [ -z "$art" ]; then
-    for name in library_600x900.jpg header.jpg; do
+    for name in library_600x900.jpg library_capsule.jpg library_header.jpg header.jpg; do
       found=$(find "$art_dir" -name "$name" 2>/dev/null | head -1)
       [ -n "$found" ] && { art="$found"; break; }
     done
@@ -939,6 +947,11 @@ resolve_icon() {
       # guard on every launch, so drop it to force a clean fetch next time.
       rm -f "$ico"
       echo "discarded unreadable client icon $meta_clienticon" >> "$log" 2>&1 || true
+      # Retry once without the bad client icon, using Steam artwork or the EXE.
+      saved_clienticon=$meta_clienticon
+      meta_clienticon=""
+      resolve_icon
+      meta_clienticon=$saved_clienticon
     fi
   fi
   set -e
