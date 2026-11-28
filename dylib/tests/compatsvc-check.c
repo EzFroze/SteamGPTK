@@ -12,7 +12,7 @@
 
 static uint8_t fake_manager[0x800];
 static uint8_t fake_entries[8 * 0x200];
-static int32_t stub_tool_shift;
+static int32_t stub_tool_shift, stub_head_shift;
 static uint32_t stub_enabled_off_val;
 static uint32_t stub_platforms_val;
 static int stub_would_force_val;
@@ -24,10 +24,18 @@ static void *stub_registered_tool_val;
 static uint32_t last_map_appid;
 static const char *last_map_tool;
 
-void *np_compat_manager(void) { return fake_manager; }
+static bool manager_ready = true;
+void *np_compat_manager(void) { return manager_ready ? fake_manager : NULL; }
+
+bool np_compat_tool_list(const void *mgr, const uint8_t **array, uint32_t *count) {
+    *array = *(const uint8_t *const *)((const uint8_t *)mgr + 0x320);
+    *count = *(const uint32_t *)((const uint8_t *)mgr + 0x330);
+    return *count <= 32 && (!*count || *array);
+}
 
 uint32_t np_compat_tool_off(uint32_t ref) {
-    if (ref < 0x58) return ref;
+    if (ref < 0x24) return ref;
+    if (ref < 0x58) return ref + stub_head_shift;
     return (uint32_t)((int32_t)ref + stub_tool_shift);
 }
 
@@ -50,7 +58,7 @@ void *np_compat_tool_for_app(void *mgr, uint32_t appid) {
     (void)mgr; (void)appid;
     if (!stub_tool_for_app_name) return NULL;
     memset(stub_tool_for_app_entry, 0, sizeof stub_tool_for_app_entry);
-    *(const char **)(stub_tool_for_app_entry + 0x40) = stub_tool_for_app_name;
+    *(const char **)(stub_tool_for_app_entry + np_compat_tool_off(0x40)) = stub_tool_for_app_name;
     return stub_tool_for_app_entry;
 }
 
@@ -59,7 +67,7 @@ void *np_compat_chosen_tool(void *mgr, uint32_t appid) {
     (void)mgr; (void)appid;
     if (!stub_chosen_tool_name) return NULL;
     memset(stub_chosen_entry, 0, sizeof stub_chosen_entry);
-    *(const char **)(stub_chosen_entry + 0x40) = stub_chosen_tool_name;
+    *(const char **)(stub_chosen_entry + np_compat_tool_off(0x40)) = stub_chosen_tool_name;
     return stub_chosen_entry;
 }
 
@@ -268,7 +276,9 @@ static void check(int ok, const char *what) {
 static void reset(void) {
     memset(fake_manager, 0, sizeof fake_manager);
     memset(fake_entries, 0, sizeof fake_entries);
+    manager_ready = true;
     stub_tool_shift = 0;
+    stub_head_shift = 0;
     stub_enabled_off_val = 0x7B0;
     stub_platforms_val = COMPAT_PLATFORM_WINDOWS;
     stub_would_force_val = 1;
@@ -302,11 +312,11 @@ static void build_tools(const tool_spec_t *specs, int count) {
     memset(fake_entries, 0, sizeof fake_entries);
     for (int i = 0; i < count; i++) {
         uint8_t *e = fake_entries + (size_t)i * stride;
-        *(const char **)(e + COMPAT_TOOL_NAME_OFF) = specs[i].name;
-        *(const char **)(e + COMPAT_TOOL_DISPLAY_OFF) = specs[i].display;
+        *(const char **)(e + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = specs[i].name;
+        *(const char **)(e + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)) = specs[i].display;
         *(uint32_t *)(e + np_compat_tool_off(COMPAT_TOOL_PLATFORM_OFF)) = specs[i].platform;
-        *(int32_t *)(e + COMPAT_TOOL_PRIORITY_OFF) = specs[i].priority;
-        *(uint32_t *)(e + COMPAT_TOOL_GATE_FLAGS_OFF) = specs[i].gate_flags;
+        *(int32_t *)(e + np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF)) = specs[i].priority;
+        *(uint32_t *)(e + np_compat_tool_off(COMPAT_TOOL_GATE_FLAGS_OFF)) = specs[i].gate_flags;
         *(uint32_t *)(e + np_compat_tool_off(COMPAT_TOOL_APPID_OFF)) = specs[i].appid;
     }
 }
@@ -340,6 +350,30 @@ static uintptr_t build_specify_request(uint32_t has_bits, uint32_t appid,
 
 // The response is not read by the handler, only passed to np_webui_parse_into.
 static uint8_t response_buf[64];
+
+static void beta_selection(void) {
+    reset();
+    stub_tool_shift = 16;
+    stub_head_shift = 8;
+    tool_spec_t tools[] = {
+        { "steamgptk-proton", "SteamGPTK (Wine / GPTK)", COMPAT_PLATFORM_WINDOWS, 0, 0, 0 },
+        { "hidden", "Hidden", COMPAT_PLATFORM_WINDOWS, 0, COMPAT_TOOL_GATE_HIDDEN, 0 },
+    };
+    build_tools(tools, 2);
+    manager_ready = false;
+    check(get_compat_tools(build_request(REQ_HAS_APPID, 220), (uintptr_t)response_buf) == RESULT_OK &&
+          captured_pb_len == 0, "an open selector can query before the library has supplied a manager");
+    manager_ready = true;
+    stub_tool_for_app_name = "steamgptk-proton";
+    stub_registered_tool_val = fake_entries;
+    reply_t r;
+    check(get_compat_tools(build_request(REQ_HAS_APPID, 220), (uintptr_t)response_buf) == RESULT_OK,
+          "the beta manager responds to a tool query");
+    decode_reply(&r);
+    check(r.count == 2 && !strcmp(r.tools[0].name, "steamgptk-proton") &&
+          !strcmp(r.tools[0].display, "SteamGPTK (Wine / GPTK)") && r.tools[0].is_active &&
+          !strcmp(r.fallback, "steamgptk-proton"), "the shifted tool is active and the hidden tool is omitted");
+}
 
 static void offered_cases(void) {
     reset();
@@ -702,6 +736,7 @@ static void string_field_cases(void) {
 }
 
 int main(void) {
+    beta_selection();
     offered_cases();
     hidden_cases();
     is_a_tool_cases();

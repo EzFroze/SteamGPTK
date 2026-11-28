@@ -1,6 +1,7 @@
 // SteamGPTK fork modifications, 2026-10-15. Existing component licenses apply.
 // Prefix rebuild feature, experimental, blah blah.
 
+import Darwin
 import Foundation
 
 extension PrefixTools {
@@ -55,8 +56,9 @@ extension PrefixTools {
         _ = try Shell.check(loader.path(percentEncoded: false), ["wineboot", "--init"], environment: environment)
 
         let carry = Carry(from: prefix.pfx, to: fresh)
+        if prefix.isShortcut { try carry.validateRoots() }
         carry.userData()
-        carry.strayFolders()
+        carry.driveContents(keepPrograms: prefix.isShortcut)
 
         if let first = carry.lost.first {
             AppLog.note("rebuild \(prefix.appID) refused, did not carry: \(carry.lost.joined(separator: ", "))")
@@ -67,6 +69,7 @@ extension PrefixTools {
                     + "permissions, then try again."
             )
         }
+        if prefix.isShortcut { try carry.machineSoftware() }
 
         let parked = fm.fileExists(atPath: prefix.pfx.path(percentEncoded: false))
         let previous = backupSlot(in: prefix.root, at: now)
@@ -198,22 +201,149 @@ private final class Carry {
         attempt(registry) { try fm.copyItem(at: registry, to: landing) }
     }
 
-    func strayFolders() {
+    // Wine may create links inside the profile. The anchors we enumerate must be directories.
+    func validateRoots() throws {
+        for root in [old, fresh] {
+            for folder in [root, root.appending(path: "drive_c"), root.appending(path: "drive_c/users")] {
+                do {
+                    if try type(of: folder) == .typeDirectory { continue }
+                    throw StepFailure(step: "Recreate prefix", detail: "Expected a directory at \(folder.path).")
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile && root == old {
+                    break
+                }
+            }
+        }
+    }
+
+    private func type(of entry: URL) throws -> FileAttributeType? {
+        try fm.attributesOfItem(atPath: entry.path(percentEncoded: false))[.type] as? FileAttributeType
+    }
+
+    func driveContents(keepPrograms: Bool) {
         let source = old.appending(path: "drive_c")
         let destination = fresh.appending(path: "drive_c")
         guard directoryExists(source) else { return }
-        let template = Set(
-            (try? fm.contentsOfDirectory(atPath: destination.path(percentEncoded: false))) ?? [])
-        var names: [String] = []
-        attempt(source) {
-            names = try fm.contentsOfDirectory(atPath: source.path(percentEncoded: false))
+        let programs: Set<String> = ["program files", "program files (x86)", "programdata"]
+        do {
+            try fill(destination, from: source, merging: keepPrograms ? programs : [])
+        } catch {
+            lost.append((error as NSError).userInfo[NSFilePathErrorKey] as? String ?? source.path)
         }
-        for name in names where !template.contains(name) {
-            let stray = source.appending(path: name)
-            attempt(stray) {
-                try fm.copyItem(at: stray, to: destination.appending(path: name))
+    }
+
+    // Copy absent entries, including links themselves. Recurse only where both sides really
+    // are directories. A file supplied by wineboot wins a file/file collision.
+    private func fill(_ destination: URL, from source: URL, merging allowed: Set<String>? = nil) throws {
+        let template = try fm.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
+        let byName = Dictionary(grouping: template) { $0.lastPathComponent.lowercased() }
+        var merged: Set<String> = []
+        for entry in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
+            let name = entry.lastPathComponent.lowercased()
+            guard let matches = byName[name] else {
+                try fm.copyItem(at: entry, to: destination.appending(path: entry.lastPathComponent))
+                continue
+            }
+            if let allowed, !allowed.contains(name) { continue }
+            guard matches.count == 1, let landing = matches.first, merged.insert(name).inserted else {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: entry.path])
+            }
+            switch (try type(of: entry), try type(of: landing)) {
+            case (.typeDirectory, .typeDirectory):
+                try fill(landing, from: entry)
+            case (.typeRegular, .typeRegular):
+                continue
+            case (.typeSymbolicLink, .typeSymbolicLink)
+                where try fm.destinationOfSymbolicLink(atPath: entry.path)
+                    == fm.destinationOfSymbolicLink(atPath: landing.path):
+                continue
+            default:
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: entry.path])
             }
         }
+    }
+
+    func machineSoftware() throws {
+        let source = old.appending(path: "system.reg")
+        let landing = fresh.appending(path: "system.reg")
+        let previous: Data
+        do {
+            previous = try readRegistry(source)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return
+        }
+        let template = try readRegistry(landing)
+        var vendors: Set<String> = []
+        Self.softwareSections(in: template) { vendor, _ in vendors.insert(vendor) }
+        var merged = template
+        Self.softwareSections(in: previous) { vendor, section in
+            guard !vendors.contains(vendor) else { return }
+            if merged.last != 0x0a { merged.append(0x0a) }
+            merged.append(0x0a)
+            merged.append(section)
+        }
+        if merged.count != template.count {
+            if merged.last != 0x0a { merged.append(0x0a) }
+            try checkRegistrySize(Int64(merged.count), at: landing)
+            try merged.write(to: landing, options: .atomic)
+        }
+    }
+
+    private func readRegistry(_ file: URL) throws -> Data {
+        let fd = open(file.path(percentEncoded: false), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
+            throw StepFailure(step: "Recreate prefix", detail: "Cannot read the registry file at \(file.path).")
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw StepFailure(step: "Recreate prefix", detail: "Expected a regular registry file at \(file.path).")
+        }
+        try checkRegistrySize(info.st_size, at: file)
+        let data = try handle.read(upToCount: Int(info.st_size) + 1) ?? Data()
+        guard data.count == info.st_size else {
+            throw StepFailure(step: "Recreate prefix", detail: "The registry changed while reading \(file.path).")
+        }
+        return data
+    }
+
+    // Bound both the inputs and the result so a successful rebuild can be repeated.
+    private func checkRegistrySize(_ size: Int64, at file: URL) throws {
+        guard size <= 128 * 1024 * 1024 else {
+            throw StepFailure(step: "Recreate prefix", detail: "Registry file exceeds 128 MiB at \(file.path).")
+        }
+    }
+
+    // Only decode the section names. Values, timestamps, multiline data and original line
+    // endings pass through as bytes. Each registry view has its own set of installed vendors.
+    private static func softwareSections(in data: Data, visit: (String, Data) -> Void) {
+        var vendor: String?
+        var sectionStart = data.startIndex
+        var line = data.startIndex
+        while line < data.endIndex {
+            let end = data[line...].firstIndex(of: 0x0a) ?? data.endIndex
+            if data[line] == 0x5b {
+                if let vendor { visit(vendor, data[sectionStart..<line]) }
+                sectionStart = line
+                vendor = nil
+                if let close = data[line..<end].lastIndex(of: 0x5d) {
+                    vendor = registryVendor(in: data[(line + 1)..<close])
+                }
+            }
+            line = end < data.endIndex ? end + 1 : end
+        }
+        if let vendor { visit(vendor, data[sectionStart...]) }
+    }
+
+    private static func registryVendor(in key: Data) -> String? {
+        guard let name = String(data: key, encoding: .utf8) ?? String(data: key, encoding: .isoLatin1)
+        else { return nil }
+        let parts = name.lowercased()
+            .split(separator: "\\\\", maxSplits: 3, omittingEmptySubsequences: false)
+        guard parts.count >= 2, parts[0] == "software", !parts[1].isEmpty else { return nil }
+        guard parts[1] == "wow6432node" else { return String(parts[1]) }
+        guard parts.count >= 3, !parts[2].isEmpty else { return nil }
+        return parts[1...2].joined(separator: "\\")
     }
 
     private func attempt(_ source: URL, _ work: () throws -> Void) {

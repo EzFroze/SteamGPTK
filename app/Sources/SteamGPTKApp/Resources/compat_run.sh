@@ -848,12 +848,21 @@ while [ -n "$client_root" ] && [ "$client_root" != "/" ] && [ ! -d "$client_root
 done
 # Icon stuff
 appinfo_tool="$HOME/Library/Application Support/steamgptk/appinfo"
-appinfo_vdf="$client_root/appcache/appinfo.vdf"
+read_app_metadata() {
+  [ -x "$appinfo_tool" ] || return 1
+  for cache in "$client_root/appcache/appinfo.vdf" "$client_root/appcache/appinfo"; do
+    [ -e "$cache" ] || continue
+    if metadata=$("$appinfo_tool" "$cache" "$app_id" 2>> "$log"); then
+      printf '%s\n' "$metadata"
+      return 0
+    fi
+  done
+  return 1
+}
 meta_name=""
 meta_icon=""
 meta_clienticon=""
-if [ -x "$appinfo_tool" ] && [ -f "$appinfo_vdf" ]; then
-  meta=$("$appinfo_tool" "$appinfo_vdf" "$app_id" 2>> "$log") || meta=""
+if meta=$(read_app_metadata); then
   meta_name=$(printf '%s\n' "$meta" | sed -n 's/^name=//p')
   meta_icon=$(printf '%s\n' "$meta" | sed -n 's/^icon=//p')
   meta_clienticon=$(printf '%s\n' "$meta" | sed -n 's/^clienticon=//p')

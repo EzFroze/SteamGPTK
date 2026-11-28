@@ -217,7 +217,7 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "return(0," RT ".jsx)(\"div\",{className:\"MSCXPanel\",children:(0," RT ".jsxs)(" RT ".Fragment,{children:[" \
     "(0," RT ".jsx)(\"style\",{children:" NP_CX_OPTIONS_CSS "})," \
     "(0," RT ".jsxs)(" BARREL ".XY,{label:\"Graphics\",children:[" \
-    "(0," RT ".jsx)(" BARREL ".m,{rgOptions:B,selectedOption:b," \
+    "(0," RT ".jsx)(" BARREL ".m,{rgOptions:B,\"aria-label\":\"Graphics backend\",selectedOption:b," \
     "onChange:v=>s([[\"CX_GRAPHICS_BACKEND\",v.data]]" \
     ".concat(\"\"===v.data||\"d3dmetal\"===v.data?[]:[[\"D3DM_ENABLE_METALFX\",\"\"]])" \
     ".concat(\"\"===v.data||\"dxmt\"===v.data?[]:" \
@@ -232,11 +232,27 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "]},\"gfx\")," \
     "dx&&(0," RT ".jsx)(" BARREL ".XY," \
     "{label:\"MetalFX Upscaling (Samples from the resolution the game is set to)\"," \
-    "children:(0," RT ".jsx)(" BARREL ".m,{rgOptions:U," \
+    "children:(0," RT ".jsx)(" BARREL ".m,{rgOptions:U,\"aria-label\":\"MetalFX upscaling factor\"," \
     "selectedOption:sw?(0===cf.indexOf(F)?cf.slice(F.length):\"2.0\"):\"\"," \
     "onChange:v=>s(v.data?[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"1\"],[\"DXMT_CONFIG\",F+v.data]]" \
     ":[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"\"],[\"DXMT_CONFIG\",\"\"]])})},\"usf\")" \
     ",exe]})})}"
+
+// The beta imports individual controls instead of a component namespace. Use
+// its existing settings section and standard form controls in the same React tree.
+#define NP_CX_OPTIONS_STATEMENT_UI \
+    "var MSCXControls={get XY(){return " NP_C4 "}," \
+    "m:({rgOptions,selectedOption,onChange,...p})=>(0," NP_C3 ".jsx)('select',{...p,value:selectedOption," \
+    "onChange:e=>onChange({data:e.target.value}),children:rgOptions.map(o=>(0," NP_C3 \
+    ".jsx)('option',{value:o.data,children:o.label},o.data))})," \
+    "Yh:({className,label,checked,onChange})=>(0," NP_C3 ".jsxs)('label',{className,children:[" \
+    "(0," NP_C3 ".jsx)('input',{type:'checkbox',checked,onChange:e=>onChange(e.target.checked)}),label]})," \
+    "D0:({label,description,children})=>(0," NP_C3 ".jsxs)('div',{children:[label," \
+    "description&&(0," NP_C3 ".jsx)('div',{children:description}),children]})," \
+    "$n:p=>(0," NP_C3 ".jsx)('button',{type:'button',...p})};var MSCXOpts=" NP_CX_OPTIONS_BODY("np", NP_C3, "MSCXControls") ";"
+
+#define NP_STEAMGPTK_HINT \
+    "\"Select SteamGPTK (Wine / GPTK) under Properties > Compatibility to install and run the Windows version.\""
 
 #define NP_CX_OPTIONS_COMPONENT \
     "MSCXOpts=" NP_CX_OPTIONS_BODY("e", "i", "c") ","
@@ -280,8 +296,7 @@ static const np_gate_t g_gates_forcetool[] = {
       "!s.local_per_client_data?.installed&&"
       "s.most_available_per_client_data?.is_invalid_os_type&&(0,n.jsx)(U,{})", 1 },
     { "(0,h.we)(\"#GameList_Entry_Invalid_OSType2\")",
-      "\"Enable CrossOver under Properties > Compatibility to install and run "
-      "the Windows version.\"", 1 },
+      NP_STEAMGPTK_HINT, 1 },
 };
 
 // Support for new compatibility tab UI in the Steam beta
@@ -313,8 +328,34 @@ static const np_gate_t g_gates_selecttool[] = {
       NP_C1 ".most_available_per_client_data?.is_invalid_os_type&&"
       "(0," NP_C2 ".jsx)(" NP_C3 ",{})", 1 },
     { "(0," NP_C1 ".we)(\"#GameList_Entry_Invalid_OSType2\")",
-      "\"Enable CrossOver under Properties > Compatibility to install and run "
-      "the Windows version.\"", 1 },
+      NP_STEAMGPTK_HINT, 1 },
+};
+
+// Steam beta 1795048523, adapted from NotProton cfad0ba.
+static const np_gate_t g_gates_selecttool_ui[] = {
+    { NP_C1 "()&&" NP_C2 ".push({title:" NP_C3 "(`#AppProperties_CompatibilityPage`)",
+      "true&&" NP_C2 ".push({title:" NP_C3 "(`#AppProperties_CompatibilityPage`)", 2 },
+    { "Compatibility:{visible:" NP_C1 "&&" NP_C2 "(),title:",
+      "Compatibility:{visible:" NP_C1 "&&true,title:", 1 },
+    { "function " NP_C1 "(" NP_C2 "){return(0," NP_C3 ".jsxs)(" NP_C4 ",{label:" NP_C5
+      "(`#Settings_SteamPlay_SteamPlay`),children:[(0," NP_C3 ".jsx)(" NP_C6 ",{details:" NP_C2 ".details}),"
+      "(0," NP_C3 ".jsx)(" NP_C7 ",{setting:`compat_show_all_tools`,label:" NP_C5
+      "(`#Settings_SteamPlay_ShowAll`),feature:7})]})}",
+      NP_CX_OPTIONS_STATEMENT_UI
+      "function " NP_C1 "(" NP_C2 "){return(0," NP_C3 ".jsxs)(" NP_C3 ".Fragment,{children:["
+      "(0," NP_C3 ".jsxs)(" NP_C4 ",{label:" NP_C5
+      "(`#Settings_SteamPlay_SteamPlay`),children:[(0," NP_C3 ".jsx)(" NP_C6 ",{details:" NP_C2 ".details}),"
+      "(0," NP_C3 ".jsx)(" NP_C7 ",{setting:`compat_show_all_tools`,label:" NP_C5
+      "(`#Settings_SteamPlay_ShowAll`),feature:7})]}),"
+      "(0," NP_C3 ".jsx)(MSCXOpts,{details:" NP_C2 ".details})]})}", 1 },
+    { "get is_invalid_os_type(){return this.most_available_per_client_data.is_invalid_os_type}",
+      "get is_invalid_os_type(){return false}", 1 },
+    { NP_C1 ".is_invalid_os_type&&(0," NP_C2 ".jsx)(" NP_C3 ",{})",
+      "!" NP_C1 ".local_per_client_data?.installed&&"
+      NP_C1 ".most_available_per_client_data?.is_invalid_os_type&&"
+      "(0," NP_C2 ".jsx)(" NP_C3 ",{})", 1 },
+    { NP_C1 "(`#GameList_Entry_Invalid_OSType2`)",
+      NP_STEAMGPTK_HINT, 1 },
 };
 
 static const np_gate_t g_fixes[] = {
@@ -323,6 +364,10 @@ static const np_gate_t g_fixes[] = {
     { "{strFileTypeName:\"Image Files (*.tga,*.png)\",rFilePatterns:[\"*.tga\",\"*.png\"]}",
       "{strFileTypeName:\"Image Files (*.tga,*.png,*.exe)\","
       "rFilePatterns:[\"*.tga\",\"*.png\",\"*.exe\"]}", 1 },
+    { "(`#AddNonSteam_Filter_Exe_MacOS`),rFilePatterns:[`*.app`]",
+      "(`#AddNonSteam_Filter_Exe_MacOS`),rFilePatterns:[`*.app`,`*.exe`]", 1 },
+    { "{strFileTypeName:`Image Files (*.tga,*.png)`,rFilePatterns:[`*.tga`,`*.png`]}",
+      "{strFileTypeName:`Image Files (*.tga,*.png,*.exe)`,rFilePatterns:[`*.tga`,`*.png`,`*.exe`]}", 1 },
 };
 #define NP_FIX_COUNT (sizeof(g_fixes) / sizeof(g_fixes[0]))
 
@@ -336,8 +381,10 @@ typedef struct {
 static const np_ui_shape_t g_shapes[] = {
     { NP_SHAPE_FORCETOOL,  "#AppProperties_CompatilibityForceTool",
       g_gates_forcetool,  sizeof(g_gates_forcetool) / sizeof(g_gates_forcetool[0]) },
-    { NP_SHAPE_SELECTTOOL, "#AppProperties_Compat_SelectTool",
+    { NP_SHAPE_SELECTTOOL, "\"#AppProperties_Compat_SelectTool\"",
       g_gates_selecttool, sizeof(g_gates_selecttool) / sizeof(g_gates_selecttool[0]) },
+    { NP_SHAPE_SELECTTOOL, "`#AppProperties_Compat_SelectTool`",
+      g_gates_selecttool_ui, sizeof(g_gates_selecttool_ui) / sizeof(g_gates_selecttool_ui[0]) },
 };
 #define NP_SHAPE_COUNT (sizeof(g_shapes) / sizeof(g_shapes[0]))
 

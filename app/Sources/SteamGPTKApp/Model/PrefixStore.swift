@@ -44,6 +44,12 @@ struct WinePrefix: Sendable, Hashable, Identifiable {
     var id: String { "\(library.root.path(percentEncoded: false))#\(appID)" }
 
     var title: String { name ?? "App \(appID)" }
+
+    // Steam uses the high bit of a 32-bit compatdata ID for a non-Steam shortcut.
+    var isShortcut: Bool {
+        appID.utf8.allSatisfy { (48...57).contains($0) }
+            && UInt32(appID).map { $0 & 0x8000_0000 != 0 } == true
+    }
 }
 
 struct PrefixUsage: Sendable {

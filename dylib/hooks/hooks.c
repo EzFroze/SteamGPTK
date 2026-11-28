@@ -2,6 +2,7 @@
 
 #include "hooks.h"
 #include "../core/macho.h"
+#include "../resolver/anchor.h"
 #include "../feats/webui.h"
 #include "../feats/compat.h"
 #include "../util/log.h"
@@ -121,19 +122,29 @@ int np_hooks_install_steamui(const struct mach_header_64 *mh, intptr_t slide,
 
 int np_hooks_install_all(const struct mach_header_64 *mh, intptr_t slide,
                          np_resolve_result_t *resolved, int *total_out) {
+    uintptr_t register_tool = np_lookup_address(resolved, "CCompatManager::YldRegisterTool");
+    uintptr_t start = 0, end = 0, text = 0;
+    size_t text_size = 0;
+    int tool_layout = np_compat_probe_tool_layout(
+        np_lookup_address(resolved, "CCompatManager::ResolveCompatToolForApp.local_redirect"),
+        np_lookup_address(resolved, "CCompatManager::GetOSListOverrideForApp.oslist_gate"))
+        && register_tool && np_function_bounds(mh, slide, register_tool, &start, &end) == 0
+        && start == register_tool && np_compat_probe_head_shift((const uint32_t *)start,
+                                                               (end - start) / sizeof(uint32_t));
+    uintptr_t bis_enabled = np_lookup_address(resolved, "CCompatManager::BIsCompatibilityToolEnabled");
+    uintptr_t manager_type = 0;
+    if (np_get_section_containing(mh, slide, bis_enabled, &text, &text_size) == 0)
+        manager_type = np_rtti_vptr(mh, slide, text, text_size, "14CCompatManager");
+    np_compat_set_client_layout(tool_layout, np_compat_probe_enabled_off(bis_enabled), manager_type);
+    if (!tool_layout)
+        NP_WARN("compat: unrecognized tool record, skipping SteamGPTK tool integration");
     np_hooks_compat_set_helpers(
-        np_lookup_address(resolved, "CCompatManager::YldRegisterTool"),
+        register_tool,
         np_lookup_address(resolved, "CCompatManager::GetValidPlatforms"),
         np_lookup_address(resolved, "CCompatManager::FindToolForTargetApp"),
         np_lookup_address(resolved, "CCompatManager::SetCompatToolMapping"),
         np_lookup_address(resolved, "CCompatManager::FindMapping"),
         np_lookup_address(resolved, "CCompatManager::GetWildcardMapping"));
-
-    np_compat_probe_tool_layout(
-        np_lookup_address(resolved, "CCompatManager::ResolveCompatToolForApp.local_redirect"),
-        np_lookup_address(resolved, "CCompatManager::GetOSListOverrideForApp.oslist_gate"));
-    np_compat_probe_enabled_off(
-        np_lookup_address(resolved, "CCompatManager::BIsCompatibilityToolEnabled"));
 
     uintptr_t register_fn = np_lookup_address(resolved,
                                              "CWebUIJobDispatcher::RegisterHandler");

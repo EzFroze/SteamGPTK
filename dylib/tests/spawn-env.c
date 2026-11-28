@@ -5,6 +5,12 @@
 
 #include <stdio.h>
 
+#define CLIENT "/Users/x/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/"
+#define LOADER CLIENT "steamloader.dylib"
+#define RENDERER CLIENT "gameoverlayrenderer.dylib"
+#define APP_RENDERER "/Applications/Steam.app/Contents/MacOS/gameoverlayrenderer.dylib"
+#define FORK "/Applications/Steam.app/Contents/MacOS/steamgptk.dylib"
+
 int   np_log_level = 0;
 FILE *np_log_file  = NULL;
 
@@ -38,26 +44,24 @@ static void keeps(const char *path, int want, const char *what) {
 
 // Entries of `got`, in order, against a NULL-terminated expectation.
 static void survives(char *const envp[], const char *const want[], const char *what) {
-    char **got = np_without_insert(envp);
+    char **got = np_filter_inserts(envp);
     if (!want) {
         check(got == NULL, what);
         free(got);
         return;
     }
-    if (!got) {
-        check(0, what);
-        return;
-    }
+    char *const *entries = got ? got : envp;
     int i = 0;
-    for (; want[i] && got[i]; i++) {
-        if (strcmp(want[i], got[i]) != 0)
+    for (; want[i] && entries[i]; i++) {
+        if (strcmp(want[i], entries[i]) != 0)
             break;
     }
-    check(want[i] == NULL && got[i] == NULL, what);
+    check(want[i] == NULL && entries[i] == NULL, what);
     free(got);
 }
 
 int main(void) {
+    if (setenv("HOME", "/Users/x", 1) != 0) return 1;
     // The client's own re-exec is the one child that has to keep the insert, because the
     // hooks install in that process and an exec does not get LSEnvironment.
     keeps("/Applications/Steam.app/Contents/MacOS/steam_osx", 1, "an absolute steam_osx keeps it");
@@ -108,10 +112,44 @@ int main(void) {
     const char *once[] = { "PATH=/bin", NULL };
     survives(twice, once, "every copy of the insert is taken out");
 
+    char *native[] = { "SteamAppId=620",
+                       "DYLD_INSERT_LIBRARIES=" FORK ":" LOADER ":" FORK ":" RENDERER ":" FORK,
+                       "PATH=/bin", NULL };
+    const char *native_want[] = { "SteamAppId=620", "DYLD_INSERT_LIBRARIES=" LOADER ":" RENDERER,
+                                  "PATH=/bin", NULL };
+    survives(native, native_want, "native games keep Valve's overlay in the original order");
+
+    char *shortcut[] = { "DYLD_INSERT_LIBRARIES=:" RENDERER ":" LOADER ":",
+                         "SteamGameId=9223372036888330240", NULL };
+    const char *shortcut_want[] = { "DYLD_INSERT_LIBRARIES=" RENDERER ":" LOADER,
+                                    "SteamGameId=9223372036888330240", NULL };
+    survives(shortcut, shortcut_want, "Steam shortcuts keep the native overlay");
+
+    char *separate[] = { "SteamAppId=620", "DYLD_INSERT_LIBRARIES=" LOADER ":" FORK,
+                         "DYLD_INSERT_LIBRARIES=" FORK ":" APP_RENDERER, NULL };
+    const char *separate_want[] = { "SteamAppId=620", "DYLD_INSERT_LIBRARIES=" LOADER,
+                                    "DYLD_INSERT_LIBRARIES=" APP_RENDERER, NULL };
+    survives(separate, separate_want, "separate insert entries retain their own overlay components");
+
+    char *unrelated[] = { "DYLD_INSERT_LIBRARIES=" LOADER ":" RENDERER, NULL };
+    survives(unrelated, empty, "an ordinary child loses the insert even if it contains the overlay");
+
+    char *other[] = { "SteamAppId=620", "DYLD_INSERT_LIBRARIES=" LOADER ".bak:steamloader.dylib:"
+                      "/tmp/Steam.app/Contents/MacOS/steamloader.dylib:" FORK ":/tmp/another.dylib", NULL };
+    const char *id_only[] = { "SteamAppId=620", NULL };
+    survives(other, id_only, "unrelated libraries and relative names are removed from native launches");
+
+    char *compat[] = { "DYLD_INSERT_LIBRARIES=" LOADER ":" FORK ":" RENDERER,
+                       "SteamAppId=220", "STEAM_DYLD_INSERT_LIBRARIES=" LOADER ":" RENDERER,
+                       "STEAM_COMPAT_DATA_PATH=/library/compatdata/220", NULL };
+    const char *compat_want[] = { "SteamAppId=220", "STEAM_DYLD_INSERT_LIBRARIES=" LOADER ":" RENDERER,
+                                  "STEAM_COMPAT_DATA_PATH=/library/compatdata/220", NULL };
+    survives(compat, compat_want, "the compat launcher retains only its separate Steam overlay input");
+
     if (failures) {
         printf("==> spawn env: %d check(s) failed\n", failures);
         return 1;
     }
-    printf("==> spawn env: steam_osx and Steam Helper keep the insert, every other child loses it\n");
+    printf("==> spawn env: native games retain the Steam overlay, compat launches strip the insert\n");
     return 0;
 }

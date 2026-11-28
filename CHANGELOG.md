@@ -1,3 +1,9 @@
+# SteamGPTK 0.2.5 — local test build
+
+- Read game metadata from the sharded Steam beta cache and show SteamGPTK controls in the 1795048523 Compatibility page. The first tool lookup registers SteamGPTK and refreshes the selector. The beta can still skip its compatibility pass if it reads the enabled flag immediately after login, before the first tool lookup.
+- Rebuilding the Wine prefix of a non-Steam shortcut preserves installed programs and their missing vendor registry keys in both Windows registry views.
+- During a native macOS game launch, retain the Steam overlay libraries supplied by the client. The Wine launcher continues to set up its own overlay.
+
 # SteamGPTK 0.2.4 — 2026-11-03
 
 - Choose another `.exe` / `.bat` and working directory from Steam's Compatibility page; remove the choice to restore the default launch.

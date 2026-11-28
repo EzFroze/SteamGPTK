@@ -71,3 +71,8 @@ Selectively adapted from NotProtonNot/NotProton commits
 22fcedf939b7b83fe88a07371281c6466c6d1795 (rapheljr), under the
 existing component licenses. Launch-option handling is adapted to the
 SteamGPTK compatibility panel and free Wine launcher.
+
+Steam client, prefix rebuild and native overlay compatibility (SteamGPTK 0.2.5)
+============================================================================
+Adapted from NotProtonNot/NotProton commits cfad0ba, a3b107b, 31b0488,
+692b470 and 557980d (NotProtonNot), under the existing component licenses.

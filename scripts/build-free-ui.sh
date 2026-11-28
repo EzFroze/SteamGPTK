@@ -70,8 +70,8 @@ try:
         (contents / name).mkdir(parents=True, exist_ok=True)
     info = plistlib.loads((repo / 'app/Info.plist').read_bytes())
     info.update(CFBundleIdentifier='io.github.ezfroze.steamgptk', CFBundleName='SteamGPTK',
-                CFBundleDisplayName='SteamGPTK', CFBundleShortVersionString='0.2.4',
-                CFBundleVersion='8', SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False)
+                CFBundleDisplayName='SteamGPTK',
+                SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False)
     info.pop('SUFeedURL', None)
     info.pop('SUPublicEDKey', None)
     (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
@@ -110,7 +110,7 @@ try:
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(stage)], check=True)
     # Preserve the previous local build rather than changing /Applications/SteamGPTK.app.
     if app.exists():
-        previous = app.parent / (app.stem + '.previous-' + str(uuid.uuid4()) + '.app')
+        previous = app.parent / (app.stem + '.previous-' + str(uuid.uuid4()) + '.backup')
         app.rename(previous)
     stage.rename(app)
     print('Built: ' + str(app))

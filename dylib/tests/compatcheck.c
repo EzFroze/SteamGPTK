@@ -6,6 +6,7 @@ static void *registration_dlsym(void *, const char *);
 #define dlsym registration_dlsym
 #include "../feats/compat.c"
 #undef dlsym
+#include "../hooks/hook_compat.c"
 #include <sys/wait.h>
 
 #include <stdio.h>
@@ -23,7 +24,11 @@ const char *np_home_dir(void) {
     return "/nonexistent";
 }
 
-static int failures;
+static int failures, ready_notifications;
+
+void np_compatsvc_state_changed(void) {
+    ready_notifications++;
+}
 
 static void check(int ok, const char *what) {
     if (!ok) {
@@ -126,6 +131,46 @@ static void oslist_cases(void) {
           "the oslist pair is read by offset rather than by load order");
 }
 
+static const uint32_t yld_release[] = {
+    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
+    0xaa0103f4, 0xaa0003f3, 0xf0007fe8, 0xf9401508, 0xb9400108, 0x340000e8, 0x900077c0, 0x91140c00,
+    0x9100a3e2, 0x52800081, 0x9430d72a, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8440ea8, 0xf90017e0,
+};
+static const uint32_t yld_beta[] = {
+    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
+    0xaa0103f4, 0xaa0003f3, 0xb0008208, 0xf9429d08, 0xb9400108, 0x340000e8, 0xd00079a0, 0x913b3400,
+    0x9100a3e2, 0x52800081, 0x9431a16b, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8448ea8, 0xf90017e0,
+};
+static void head_shift_cases(void) {
+    g_tool_shift = 8;
+    g_head_shift = 0;
+    check(np_compat_probe_head_shift(yld_release, 24) == 1 && g_head_shift == 0,
+          "a client with the name at +0x40 keeps the head in place");
+    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x40, "the name stays at +0x40");
+
+    g_tool_shift = 16;
+    check(np_compat_probe_head_shift(yld_beta, 24) == 1 && g_head_shift == 8,
+          "a client that loads the name from +0x48 moves the head by 8");
+    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x48, "the name follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_GATE_FLAGS_OFF) == 0x2c, "the gate flags follow the head");
+    check(np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF) == 0x30, "the no-app flag follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF) == 0x40, "the priority follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF) == 0x58, "the display name follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF) == 0x68, "install keeps the tail shift");
+    check(np_compat_tool_off(0x20) == 0x20, "a field ahead of the head stays");
+
+    g_tool_shift = 0;
+    g_head_shift = 0;
+    check(np_compat_probe_head_shift(yld_beta, 24) == 0 && g_head_shift == 0,
+          "a head that moved further than the tail is refused");
+
+    g_tool_shift = 16;
+    check(np_compat_probe_head_shift(yld_beta, 21) == 0 && g_head_shift == 0,
+          "no name load is refused");
+    check(np_compat_probe_head_shift(NULL, 0) == 0, "no function is refused");
+    g_tool_shift = 0;
+}
+
 static void enabled_cases(void) {
     g_enabled_off = COMPAT_MANAGER_ENABLED_OFF;
 
@@ -153,8 +198,8 @@ static void enabled_cases(void) {
 }
 
 // A manager holding `count` entries, the one at `named_slot` carrying the tool name.
-static uint8_t manager[0x400];
-static uint8_t entries[8 * (COMPAT_TOOL_STRIDE + 64)];
+static _Alignas(8) uint8_t manager[0x900];
+static _Alignas(8) uint8_t entries[COMPAT_MANAGER_TOOLS_MAX * (COMPAT_TOOL_STRIDE + 64)];
 
 static void *build_manager(uint32_t count, int named_slot) {
     memset(manager, 0, sizeof manager);
@@ -163,7 +208,7 @@ static void *build_manager(uint32_t count, int named_slot) {
     *(uint32_t *)(manager + COMPAT_MANAGER_TOOL_COUNT_OFF) = count;
     if (named_slot >= 0) {
         uint8_t *entry = entries + (size_t)named_slot * np_compat_tool_stride();
-        *(const char **)(entry + COMPAT_TOOL_NAME_OFF) = TOOL_DIR_NAME;
+        *(const char **)(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = TOOL_DIR_NAME;
     }
     return manager;
 }
@@ -189,6 +234,13 @@ static void manager_cases(void) {
     mgr = build_manager(3, 1);
     *(uint8_t **)((uint8_t *)mgr + COMPAT_MANAGER_TOOL_ARRAY_OFF) = NULL;
     check(np_compat_registered_tool(mgr) == NULL, "a manager with no array is refused");
+
+    mgr = build_manager(2, 0);
+    *(uintptr_t *)(entries + np_compat_tool_stride() + COMPAT_TOOL_NAME_OFF) = 17;
+    check(np_compat_registered_tool(mgr) == NULL, "an unreadable name invalidates the whole array");
+    *(uintptr_t *)(entries + np_compat_tool_stride() + COMPAT_TOOL_NAME_OFF) = 0;
+    *(uintptr_t *)(entries + COMPAT_TOOL_DISPLAY_OFF) = 17;
+    check(np_compat_registered_tool(mgr) == NULL, "an unreadable display label is refused before enumeration");
 
     // The walk steps by the live stride, so an entry that grew is still found.
     g_tool_shift = 8;
@@ -294,8 +346,16 @@ static void *registration_dlsym(void *handle, const char *name) {
 }
 
 static void register_with_paths(void *mgr, void *source) {
-    (void)mgr;
+    uint32_t head_shift = g_head_shift;
+    check(!strcmp(*(const char **)((uint8_t *)source + COMPAT_TOOL_NAME_OFF + head_shift), TOOL_DIR_NAME),
+          "registration supplies the free tool name in the client record");
+    check(!strcmp(*(const char **)((uint8_t *)source + COMPAT_TOOL_DISPLAY_OFF + head_shift), TOOL_DISPLAY_NAME),
+          "registration supplies the free tool display name");
+    check(*(uint32_t *)((uint8_t *)source + COMPAT_TOOL_FLAGS_OFF + head_shift) == COMPAT_TOOL_FLAG_NO_APP,
+          "a local Wine tool needs no downloaded Steam tool");
     register_calls++;
+    *(const char **)(entries + COMPAT_TOOL_NAME_OFF + head_shift) = TOOL_DIR_NAME;
+    *(uint32_t *)((uint8_t *)mgr + COMPAT_MANAGER_TOOL_COUNT_OFF) = 1;
     for (int i = 0; i < 8; i++) {
         temporary_paths[i] = strdup("/prefix/steamuser");
         *(char **)((uint8_t *)source + owned_path_offsets[i] + g_tool_shift) = temporary_paths[i];
@@ -311,10 +371,11 @@ static void registration_ownership(void) {
             if (child == 0) {
                 failures = 0;
                 g_tool_shift = shift;
+                g_head_shift = shift >= 16 ? 8 : 0;
                 allocator_missing = missing;
                 build_manager(0, -1);
                 np_compat_set_register_fn((uintptr_t)register_with_paths);
-                np_compat_register_crossover(manager);
+                np_compat_register_tool(manager);
                 check(register_calls == 1, "register the missing free tool once");
                 check(freed_paths == (missing ? 0 : 8), "free each temporary path with Steam's allocator");
                 for (int i = 0; i < 8; i++) {
@@ -322,7 +383,7 @@ static void registration_ownership(void) {
                     free(copied_paths[i]);
                     free(temporary_paths[i]);
                 }
-                np_compat_register_crossover(manager);
+                np_compat_register_tool(manager);
                 check(register_calls == 1, "repeated compatibility queries do not register again");
                 _exit(failures ? 1 : 0);
             }
@@ -333,13 +394,62 @@ static void registration_ownership(void) {
     }
 }
 
+static void *original_init(void *self, void *arg) {
+    (void)self;
+    return arg;
+}
+
+static void *first_library_lookup(void *self, uint32_t appid) {
+    check(np_compat_manager() == self && ((uint8_t *)self)[np_compat_enabled_off()] == 1,
+          "the library sees an enabled and registered manager on its first tool lookup");
+    return NULL;
+}
+
+static void startup_order(void) {
+    static uintptr_t real_type, job_type;
+    void *mgr = build_manager(1, 0);
+    _Alignas(8) uint8_t load_job[sizeof manager] = {0};
+    *(uintptr_t *)load_job = (uintptr_t)&job_type;
+    *(uintptr_t *)mgr = (uintptr_t)&real_type;
+    np_compat_set_client_layout(true, true, (uintptr_t)&real_type);
+    g_enabled_off = COMPAT_MANAGER_ENABLED_OFF;
+    orig_CCompatManager_Init = (void *)original_init;
+    orig_FindToolForTargetApp = (void *)first_library_lookup;
+    np_compat_set_register_fn((uintptr_t)register_with_paths);
+    np_compat_set_valid_platforms_fn((uintptr_t)stub_platforms);
+    stub_platforms_value = COMPAT_PLATFORM_WINDOWS;
+    np_compat_set_app_mapping_fn(0);
+
+    // The beta Init signature may be the load job. It has no manager flag.
+    check(hook_CCompatManager_Init(load_job, mgr) == mgr && !load_job[g_enabled_off],
+          "a load job returns normally and its memory is preserved");
+    check(!((uint8_t *)mgr)[g_enabled_off],
+          "a native getter preceding any verified manager callback still sees the initial value");
+    check(np_compat_manager() == NULL && !ready_notifications,
+          "Properties can request the tool list before library initialization");
+
+    check(hook_FindToolForTargetApp(mgr, 220) == entries,
+          "a Windows game's first ordinary library lookup resolves the on-disk SteamGPTK manifest");
+    check(ready_notifications == 1 && !register_calls,
+          "the open selector is invalidated once and the manifest is not duplicated");
+    stub_platforms_value |= COMPAT_PLATFORM_MACOS;
+    check(hook_FindToolForTargetApp(mgr, 220) == NULL && ready_notifications == 1,
+          "a native Mac game keeps its default and the next lookup does not invalidate again");
+    ((uint8_t *)mgr)[g_enabled_off] = 0;
+    check(hook_CCompatManager_Init(mgr, NULL) == NULL && ((uint8_t *)mgr)[g_enabled_off],
+          "manager initialization enables the verified manager itself");
+}
+
 int main(void) {
     probe_cases();
     oslist_cases();
+    head_shift_cases();
     enabled_cases();
+    np_compat_set_client_layout(true, true, 0);
     manager_cases();
     installed_fn_cases();
     registration_ownership();
+    startup_order();
 
     if (failures) {
         printf("==> compat: %d check(s) failed\n", failures);

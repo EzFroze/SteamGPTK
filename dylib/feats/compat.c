@@ -4,7 +4,11 @@
 #include "../util/file.h"
 
 #include <dlfcn.h>
+#include <mach/mach_vm.h>
+#include <mach/mach.h>
 #include <stdint.h>
+#include <stdatomic.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,7 +75,7 @@ static int ensure_dir(const char *path) {
     return mkdir(path, 0755);
 }
 
-static int32_t g_tool_shift;
+static int32_t g_tool_shift, g_head_shift;
 
 // LDR Wt,[X0,#imm]. Writes the byte offset and destination register.
 static int ldr32_from_x0(uint32_t w, uint32_t *off, uint32_t *rt) {
@@ -201,6 +205,10 @@ int np_compat_probe_tool_layout(uintptr_t appid_gate, uintptr_t oslist_gate) {
                from_off, to_off, by_appid);
     }
 
+    if (by_appid < 0 || by_appid > 64 || by_appid % 8) {
+        NP_ERR("np_compat_probe_tool_layout: unsupported tool growth of %d bytes", by_appid);
+        return 0;
+    }
     g_tool_shift = by_appid;
     if (g_tool_shift)
         NP_LOG("np_compat_probe_tool_layout: tool fields from install onward are "
@@ -265,8 +273,66 @@ uint32_t np_compat_enabled_off(void) {
 }
 
 uint32_t np_compat_tool_off(uint32_t reference_off) {
-    if (reference_off < COMPAT_TOOL_INSTALL_OFF) return reference_off;
+    if (reference_off < COMPAT_TOOL_GATE_FLAGS_OFF) return reference_off;
+    if (reference_off < COMPAT_TOOL_INSTALL_OFF) return reference_off + g_head_shift;
     return (uint32_t)((int32_t)reference_off + g_tool_shift);
+}
+
+// LDR Xt,[Xn,#imm] or LDR Xt,[Xn,#imm]!. Writes the base register and the offset.
+static int ldr64_any(uint32_t w, uint32_t *base, int32_t *off) {
+    if ((w & 0xFFC00000u) == 0xF9400000u) {
+        *base = (w >> 5) & 0x1Fu;
+        *off = (int32_t)(((w >> 10) & 0xFFFu) * 8u);
+        return 1;
+    }
+    if ((w & 0xFFE00C00u) == 0xF8400C00u) {
+        int32_t imm = (int32_t)((w >> 12) & 0x1FFu);
+        *base = (w >> 5) & 0x1Fu;
+        *off = imm & 0x100 ? imm - 0x200 : imm;
+        return 1;
+    }
+    return 0;
+}
+
+// Follow the registration function's tool argument up to its first name read.
+// The release and beta layouts put that read at different offsets (cfad0ba).
+int np_compat_probe_head_shift(const uint32_t *code, size_t words) {
+    if (!code) return 0;
+
+    uint32_t holds = 1u << 1;
+    for (size_t i = 0; i < words && i < 64; i++) {
+        uint32_t w = code[i], base;
+        int32_t off;
+        if ((w & 0xFFE0FFE0u) == 0xAA0003E0u) {
+            uint32_t rd = w & 0x1Fu, rm = (w >> 16) & 0x1Fu;
+            holds = (holds & ~(1u << rd)) | ((holds >> rm & 1u) << rd);
+            continue;
+        }
+        if ((w & 0xFC000000u) == 0x94000000u || (w & 0xFFFFFC1Fu) == 0xD63F0000u) {
+            holds &= ~0x7FFFFu;
+            continue;
+        }
+        if ((w & 0x7F800000u) == 0x52800000u || (w & 0x7F800000u) == 0x12800000u) {
+            holds &= ~(1u << (w & 0x1Fu));
+            continue;
+        }
+        if (!ldr64_any(w, &base, &off) || !(holds >> base & 1u)) continue;
+
+        int32_t shift = off - COMPAT_TOOL_NAME_OFF;
+        if (shift < 0 || shift % 8 || shift > g_tool_shift) {
+            NP_ERR("np_compat_probe_head_shift: the name loads from +0x%x, which leaves the "
+                   "head %+d against a tail of %+d", (unsigned)off, shift, g_tool_shift);
+            return 0;
+        }
+        g_head_shift = shift;
+        if (shift)
+            NP_LOG("np_compat_probe_head_shift: tool fields from +0x%x to install are %+d "
+                   "from the baseline (name 0x%x)", COMPAT_TOOL_GATE_FLAGS_OFF, shift, (unsigned)off);
+        return 1;
+    }
+    NP_WARN("np_compat_probe_head_shift: no name load from the tool in 0x%lx",
+            (unsigned long)code);
+    return 0;
 }
 
 size_t np_compat_tool_stride(void) {
@@ -364,8 +430,23 @@ const char *np_compat_tool_commandline(void) {
     return "/run %verb%";
 }
 
+static bool g_tool_layout_known, g_flag_known;
+static uintptr_t g_manager_type;
+
+void np_compat_set_client_layout(bool tools, bool enabled, uintptr_t manager_type) {
+    g_tool_layout_known = tools;
+    g_flag_known = enabled;
+    g_manager_type = manager_type;
+}
+
+bool np_compat_tool_layout_known(void) { return g_tool_layout_known; }
+
+bool np_compat_is_manager(const void *self) {
+    return self && g_manager_type && *(const uintptr_t *)self == g_manager_type;
+}
+
 void np_compat_force_enable(void *compat_mgr) {
-    if (!compat_mgr) return;
+    if (!compat_mgr || !g_flag_known) return;
 
     uint8_t *base = (uint8_t *)compat_mgr;
     uint32_t off = np_compat_enabled_off();
@@ -501,32 +582,46 @@ static void free_tool_paths(uint8_t *tool) {
     }
 }
 
-static void *g_manager;
+static _Atomic(void *) g_manager;
+static pthread_mutex_t g_registration_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void *np_compat_manager(void) {
-    return g_manager;
+    return atomic_load(&g_manager);
 }
 
-void np_compat_register_crossover(void *compat_mgr) {
-    static int registered = 0;
+static void *find_registered_tool(const uint8_t *array, uint32_t count);
 
-    // Every compat query arrives on the instance the properties page reads, which is
-    // the one the tool list has to be enumerated from.
-    if (compat_mgr)
-        g_manager = compat_mgr;
+bool np_compat_register_tool(void *compat_mgr) {
+    if (!g_tool_layout_known || !g_flag_known || !compat_mgr || !g_yld_register_tool ||
+        np_compat_manager() == compat_mgr)
+        return false;
 
-    if (registered || !compat_mgr || !g_yld_register_tool)
-        return;
+    // Registration can call back into tool resolution. Publish the manager only
+    // after its tool list is ready for the library and Properties page to read.
+    if (pthread_mutex_trylock(&g_registration_lock) != 0)
+        return false;
+    if (np_compat_manager() == compat_mgr) {
+        pthread_mutex_unlock(&g_registration_lock);
+        return false;
+    }
 
     // The compatibilitytools.d scan registers this tool from disk at client startup,
     // so any session that found the manifest there already holds an entry and a
     // second one is a duplicate under the same name. Only the first session after an
     // install, when the manifest did not exist to be scanned, has nothing to find.
-    if (np_compat_registered_tool(compat_mgr)) {
-        registered = 1;
-        NP_LOG("np_compat_register_crossover: %s already registered from disk, "
+    const uint8_t *array;
+    uint32_t count;
+    if (!np_compat_tool_list(compat_mgr, &array, &count)) {
+        NP_LOG_FIRST("compat: the tool list is unreadable, skipping registration");
+        pthread_mutex_unlock(&g_registration_lock);
+        return false;
+    }
+    if (find_registered_tool(array, count)) {
+        NP_LOG("np_compat_register_tool: %s already registered from disk, "
                "skipping the runtime entry", TOOL_DIR_NAME);
-        return;
+        atomic_store(&g_manager, compat_mgr);
+        pthread_mutex_unlock(&g_registration_lock);
+        return true;
     }
 
     // YldRegisterTool copies the entry and its strings. The buffer carries
@@ -534,7 +629,7 @@ void np_compat_register_crossover(void *compat_mgr) {
     // registration gate, from_oslist=windows intersects the app mask so the dropdown
     // keeps it, and appid 0 marks a manager-local tool the resolver routes to the
     // local run script.
-    static uint8_t tool[COMPAT_TOOL_STRIDE + 64];
+    _Alignas(8) uint8_t tool[COMPAT_TOOL_STRIDE + 64];
     memset(tool, 0, sizeof(tool));
 
     static const char name[]        = TOOL_DIR_NAME;
@@ -542,44 +637,79 @@ void np_compat_register_crossover(void *compat_mgr) {
     static const char from_oslist[] = "windows";
     static const char to_oslist[]   = "macos";
 
-    *(uint32_t *)(tool + COMPAT_TOOL_FLAGS_OFF)      = COMPAT_TOOL_FLAG_NO_APP;
-    *(const char **)(tool + COMPAT_TOOL_NAME_OFF)    = name;
-    *(const char **)(tool + COMPAT_TOOL_DISPLAY_OFF) = display;
+    *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF)) = COMPAT_TOOL_FLAG_NO_APP;
+    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF))    = name;
+    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)) = display;
     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF)) =
         np_compat_tool_dir();
     *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_APPID_OFF)) = 0;
     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_FROM_OSLIST_OFF)) = from_oslist;
     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_TO_OSLIST_OFF))   = to_oslist;
 
-    registered = 1;
     g_yld_register_tool(compat_mgr, tool);
     free_tool_paths(tool);
-    NP_LOG("np_compat_register_crossover: registered %s into manager 0x%llx",
+    if (!np_compat_registered_tool(compat_mgr)) {
+        pthread_mutex_unlock(&g_registration_lock);
+        return false;
+    }
+    atomic_store(&g_manager, compat_mgr);
+    pthread_mutex_unlock(&g_registration_lock);
+    NP_LOG("np_compat_register_tool: registered %s into manager 0x%llx",
            name, (unsigned long long)(uintptr_t)compat_mgr);
+    return true;
+}
+
+// Reject a record with an unreadable name before comparing or serializing its strings.
+static bool readable_tool_string(const void *slot) {
+    uintptr_t address = 0;
+    mach_vm_size_t got = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), (uintptr_t)slot, sizeof address,
+                               (uintptr_t)&address, &got) != KERN_SUCCESS || got != sizeof address)
+        return false;
+    if (!address) return true;
+    char bytes[128];
+    const size_t page_size = (size_t)getpagesize();
+    for (size_t remaining = 512; remaining;) {
+        size_t n = page_size - address % page_size;
+        if (n > sizeof bytes) n = sizeof bytes;
+        if (n > remaining) n = remaining;
+        if (mach_vm_read_overwrite(mach_task_self(), address, n, (uintptr_t)bytes, &got)
+            != KERN_SUCCESS || got != n)
+            return false;
+        if (memchr(bytes, 0, n)) return true;
+        address += n;
+        remaining -= n;
+    }
+    return false;
+}
+
+bool np_compat_tool_list(const void *compat_mgr, const uint8_t **array, uint32_t *count) {
+    if (!g_tool_layout_known || !compat_mgr) return false;
+    const uint8_t *base = compat_mgr;
+    *array = *(const uint8_t *const *)(base + COMPAT_MANAGER_TOOL_ARRAY_OFF);
+    *count = *(const uint32_t *)(base + COMPAT_MANAGER_TOOL_COUNT_OFF);
+    if (*count > COMPAT_MANAGER_TOOLS_MAX || (*count && !*array)) return false;
+    for (uint32_t i = 0; i < *count; i++) {
+        const uint8_t *entry = *array + (size_t)i * np_compat_tool_stride();
+        if (!readable_tool_string(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) ||
+            !readable_tool_string(entry + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)))
+            return false;
+    }
+    return true;
+}
+
+static void *find_registered_tool(const uint8_t *array, uint32_t count) {
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
+        const char *name = *(const char **)(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+        if (name && strcmp(name, TOOL_DIR_NAME) == 0)
+            return (void *)entry;
+    }
+    return NULL;
 }
 
 void *np_compat_registered_tool(void *compat_mgr) {
-    if (!compat_mgr)
-        return NULL;
-
-    uint8_t *base = (uint8_t *)compat_mgr;
-    uint8_t *array = *(uint8_t **)(base + COMPAT_MANAGER_TOOL_ARRAY_OFF);
-    uint32_t count = *(uint32_t *)(base + COMPAT_MANAGER_TOOL_COUNT_OFF);
-    if (!array || count > COMPAT_MANAGER_TOOLS_MAX) {
-        // Once, because Steam walks this for every windows-only app as the library
-        // redraws and a count this wrong does not correct itself.
-        static const char once = 0;
-        if (np_log_first_hit(&once, 0))
-            NP_ERR("np_compat_registered_tool: the manager reports %u tool(s) at %p, "
-                   "which is not a list this reads", count, (const void *)array);
-        return NULL;
-    }
-
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
-        const char *name = *(const char **)(entry + COMPAT_TOOL_NAME_OFF);
-        if (name && strcmp(name, TOOL_DIR_NAME) == 0)
-            return entry;
-    }
-    return NULL;
+    const uint8_t *array;
+    uint32_t count;
+    return np_compat_tool_list(compat_mgr, &array, &count) ? find_registered_tool(array, count) : NULL;
 }

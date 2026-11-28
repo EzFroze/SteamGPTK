@@ -86,5 +86,22 @@ for (const form of Object.keys(FORMS)) {
 
   failed += t.failed;
 }
-console.log(failed ? `\n${failed} failure(s)` : '\nboth shapes pass');
+{
+  const { render, written } = panel(emit, 'beta');
+  const t = runner('beta');
+  const renderApp = (opts = '') => walk(render({ details: details(opts) }));
+  const nodes = renderApp();
+  const backend = nodes.find(n => n.props['aria-label'] === 'Graphics backend');
+  t.ok(backend?.type === 'select' && backend.props.value === '', 'the first render includes the backend selector');
+  backend.props.onChange({ target: { value: 'dxmt' } });
+  t.ok(written.at(-1)?.opts.includes('CX_GRAPHICS_BACKEND=dxmt'), 'choosing a backend updates launch options');
+  const hud = nodes.find(n => n.type === 'label' && n.props.children.includes('Metal HUD'));
+  hud.props.children[0].props.onChange({ target: { checked: true } });
+  t.ok(written.at(-1)?.opts.includes('MTL_HUD_ENABLED=1'), 'the checkbox sends its checked value');
+  t.ok(nodes.some(n => n.type === 'button' && n.props.children === 'Browse...'), 'the executable picker is present');
+  t.ok(render({ details: details('', { vecPlatforms: ['osx'], strCompatToolName: '' }) }) === null,
+       'the default native macOS route has no Wine controls');
+  failed += t.failed;
+}
+console.log(failed ? `\n${failed} failure(s)` : '\nall panel shapes pass');
 process.exit(failed ? 1 : 0);

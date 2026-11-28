@@ -51,6 +51,19 @@ class LaunchFixes(unittest.TestCase):
                     STEAMGPTK_CUSTOM_EXECUTABLE='/mods/game.exe')
                 self.assertEqual(got, expected)
 
+    def test_sharded_appinfo_with_and_without_an_obsolete_classic_cache(self):
+        cache = self.root / 'appcache'
+        (cache / 'appinfo').mkdir(parents=True)
+        helper = self.root / 'read-metadata'
+        helper.write_text('#!/bin/sh\n[ -d "$1" ] && echo "name=Game $2"\n')
+        helper.chmod(0o755)
+        for old_cache in [False, True]:
+            if old_cache:
+                (cache / 'appinfo.vdf').touch()
+            meta = self.run_helpers(['read_app_metadata'], 'read_app_metadata',
+                client_root=str(self.root), appinfo_tool=str(helper), app_id='220')
+            self.assertEqual(meta, 'name=Game 220')
+
     def test_unreadable_client_icon_falls_back_in_the_same_launch(self):
         client = self.root / 'client'
         art = client / 'appcache/librarycache/220'

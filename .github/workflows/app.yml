@@ -43,7 +43,7 @@ jobs:
       - name: Run C and profile checks
         run: |
           for check in sigcheck webpatch-fixtures panel-behavior iconcheck compatcheck compatsvc-check \
-            profilecheck spawn-env activatecheck overlay-shim-tests launchfixcheck bundlecheck; do
+            profilecheck spawn-env spawn-live activatecheck overlay-shim-tests launchfixcheck bundlecheck; do
             log="$RUNNER_TEMP/steamgptk-$check.log"
             printf 'Running %s\n' "$check"
             if make -s "$check" 2>&1 | tee "$log"; then

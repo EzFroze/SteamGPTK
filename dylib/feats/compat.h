@@ -20,7 +20,7 @@
 #define COMPAT_PLATFORM_WINDOWS  0x1
 #define COMPAT_PLATFORM_MACOS    0x2
 
-// Tool entry fields ahead of the insertion point. These never move.
+// Reference positions. The beta moves this group independently of the install path.
 #define COMPAT_TOOL_GATE_FLAGS_OFF  0x24
 #define COMPAT_TOOL_GATE_HIDDEN     0x1
 #define COMPAT_TOOL_PRIORITY_OFF    0x38
@@ -37,13 +37,15 @@
 // and corroborates the result at the far end.
 int np_compat_probe_tool_layout(uintptr_t appid_gate, uintptr_t oslist_gate);
 
+// Identifies the position of the name field read by YldRegisterTool.
+int np_compat_probe_head_shift(const uint32_t *code, size_t words);
+
 // Reads the enabled-flag offset from BIsCompatibilityToolEnabled. Returns 0
 // when the flag cannot be located, leaving the baseline in place.
 int np_compat_probe_enabled_off(uintptr_t bis_enabled);
 uint32_t np_compat_enabled_off(void);
 
-// Live position of a field by its reference offset. Fields ahead of the
-// insertion point come back unchanged.
+// Live position of a tool field by its reference offset.
 uint32_t np_compat_tool_off(uint32_t reference_off);
 
 // Live stride of the manager's tool array.
@@ -54,6 +56,10 @@ size_t np_compat_tool_stride(void);
 void np_compat_export_tools_path(void);
 
 int  np_compat_ensure_tool_manifest(void);
+void np_compat_set_client_layout(bool tools, bool enabled, uintptr_t manager_type);
+bool np_compat_tool_layout_known(void);
+bool np_compat_tool_list(const void *compat_mgr, const uint8_t **array, uint32_t *count);
+bool np_compat_is_manager(const void *self);
 void np_compat_force_enable(void *compat_mgr);
 
 // Platform bitmask for an app. Reports 0 when the function was not resolved,
@@ -61,17 +67,17 @@ void np_compat_force_enable(void *compat_mgr);
 void     np_compat_set_valid_platforms_fn(uintptr_t get_valid_platforms);
 uint32_t np_compat_valid_platforms(void *compat_mgr, uint32_t appid);
 
-// The tool an app will run under: user mapping if present, CrossOver default
+// The tool an app will run under: user mapping if present, SteamGPTK default
 // otherwise. Goes through the same function the launch path uses.
 void  np_compat_set_find_tool_fn(uintptr_t find_tool_for_target_app);
 void *np_compat_tool_for_app(void *compat_mgr, uint32_t appid);
 
-// The tool from the client's own mapping alone, without the CrossOver default.
+// The tool from the client's own mapping alone, without the SteamGPTK default.
 // The properties page needs the two apart to show absence vs. choice.
 void  np_compat_set_chosen_tool_fn(uintptr_t find_tool_for_target_app);
 void *np_compat_chosen_tool(void *compat_mgr, uint32_t appid);
 
-// Whether an app gets the CrossOver default: windows-only with no macOS.
+// Whether an app gets the SteamGPTK default: windows-only with no macOS.
 //
 // Deliberately blind to whether a macOS build can actually run. A 32-bit macOS
 // build cannot run on a current system, but moving it onto a tool means fetching
@@ -99,21 +105,21 @@ void np_compat_map_tool(void *compat_mgr, uint32_t appid, const char *tool_name)
 // CCompatManager::YldRegisterTool, resolved at install time.
 void np_compat_set_register_fn(uintptr_t yld_register_tool);
 
-// Registers CrossOver into the given manager once. The local
+// Registers SteamGPTK into the given manager once. The local
 // compatibilitytools.d scan uses a different instance than the dropdown reads
 // and does not run on every launch, so this registers into the right one.
-void np_compat_register_crossover(void *compat_mgr);
+bool np_compat_register_tool(void *compat_mgr);
 
 // The manager the properties page enumerates, or NULL before the first compat
 // query. Captured at registration, not construction (the compatibilitytools.d
 // scan builds a different instance).
 void *np_compat_manager(void);
 
-// The registered CrossOver tool entry in the manager array, or NULL.
+// The registered SteamGPTK tool entry in the manager array, or NULL.
 // Manager-owned. Callers read fields without taking ownership.
 void *np_compat_registered_tool(void *compat_mgr);
 
-// Absolute path to the local CrossOver tool directory, or NULL. Resolved once
+// Absolute path to the local SteamGPTK tool directory, or NULL. Resolved once
 // and cached.
 const char *np_compat_tool_dir(void);
 

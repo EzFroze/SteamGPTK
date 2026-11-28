@@ -22,9 +22,18 @@ static void *hook_CCompatManager_Init(void *self, void *arg1) {
     }
     void *ret = orig(self, arg1);
 
-    np_compat_force_enable(self);
+    // The beta resolves the historical Init anchor to a load-job method.
+    if (np_compat_is_manager(self))
+        np_compat_force_enable(self);
 
     return ret;
+}
+
+// The library can request its install state before it opens Properties.
+static void prepare_tool_query(void *self) {
+    np_compat_force_enable(self);
+    if (np_compat_register_tool(self))
+        np_compatsvc_state_changed();
 }
 
 static void *orig_CCompatManager_BIsEnabled = NULL;
@@ -38,8 +47,7 @@ static bool hook_CCompatManager_BIsEnabled(void *self, uint32_t appid) {
         NP_ERR("hook_CCompatManager_BIsEnabled: no original, reporting compat disabled");
         return false;
     }
-    np_compat_force_enable(self);
-    np_compat_register_crossover(self);
+    prepare_tool_query(self);
     return orig(self, appid);
 }
 
@@ -61,7 +69,7 @@ static void *orig_FindToolForTargetApp = NULL;
 typedef void *(*fn_FindToolForTargetApp)(void *self, uint32_t appid);
 
 // An unmapped windows-only app resolves to no tool ("Install on Windows").
-// Those are defaulted to CrossOver for quality UX.
+// Those are defaulted to SteamGPTK for quality UX.
 static void *hook_FindToolForTargetApp(void *self, uint32_t appid) {
     fn_FindToolForTargetApp orig = (fn_FindToolForTargetApp)orig_FindToolForTargetApp;
     if (!orig) {
@@ -69,6 +77,7 @@ static void *hook_FindToolForTargetApp(void *self, uint32_t appid) {
                appid);
         return NULL;
     }
+    prepare_tool_query(self);
     void *tool = orig(self, appid);
 
     if (tool || appid == 0)
@@ -82,11 +91,11 @@ static void *hook_FindToolForTargetApp(void *self, uint32_t appid) {
     if (!np_compat_would_force(self, appid))
         return NULL;
 
-    void *crossover = np_compat_registered_tool(self);
-    if (crossover)
-        NP_DBG("hook_FindToolForTargetApp: appID %u is windows-only, defaulting to CrossOver tool",
+    void *steamgptk = np_compat_registered_tool(self);
+    if (steamgptk)
+        NP_DBG("hook_FindToolForTargetApp: appID %u is windows-only, defaulting to SteamGPTK tool",
                appid);
-    return crossover;
+    return steamgptk;
 }
 
 static void *orig_InternalSpecifyCompatTool = NULL;
@@ -112,7 +121,7 @@ static uint64_t hook_InternalSpecifyCompatTool(void *self, uint64_t appid,
     return result;
 }
 
-// The trampoline is the client's own resolution without the CrossOver default.
+// The trampoline is the client's own resolution without the SteamGPTK default.
 void np_hooks_compat_publish_originals(void) {
     np_compat_set_chosen_tool_fn((uintptr_t)orig_FindToolForTargetApp);
 }
@@ -123,7 +132,7 @@ void np_hooks_compat_publish_originals(void) {
 static void instrument_oslist_override_gate(void *address, void *ctx_) {
     (void)address;
     np_arm64_ctx_t *ctx = (np_arm64_ctx_t *)ctx_;
-    if (ctx->general.x[0] != 0)
+    if (!np_compat_tool_layout_known() || ctx->general.x[0] != 0)
         return;
     ctx->general.x[0] = 1;
     uint64_t tool = ctx->general.x[21];
@@ -138,14 +147,14 @@ static void instrument_oslist_override_gate(void *address, void *ctx_) {
 #define TOOL_DEPENDENCY_OFF   0x20
 
 // Proton targets linux with no macOS depot, so the depot lookup fails. Rewriting
-// the tool to appid zero points the launch builder at the local CrossOver
+// the tool to appid zero points the launch builder at the local SteamGPTK
 // directory.
 static void instrument_resolver_local_redirect(void *address, void *ctx_) {
     (void)address;
     np_arm64_ctx_t *ctx = (np_arm64_ctx_t *)ctx_;
 
     uint64_t tool = ctx->general.x[0];
-    if (!tool || !np_plausible_ptr(tool))
+    if (!np_compat_tool_layout_known() || !tool || !np_plausible_ptr(tool))
         return;
 
     uint32_t tool_appid = *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_APPID_OFF));
@@ -162,7 +171,7 @@ static void instrument_resolver_local_redirect(void *address, void *ctx_) {
     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF)) = tool_dir;
     *(const char **)(tool + TOOL_COMMANDLINE_OFF) = np_compat_tool_commandline();
 
-    NP_LOG("instrument_resolver_local_redirect: tool %u routed to local CrossOver tool at %s",
+    NP_LOG("instrument_resolver_local_redirect: tool %u routed to local SteamGPTK tool at %s",
            tool_appid, tool_dir);
 }
 

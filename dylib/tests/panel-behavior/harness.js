@@ -30,13 +30,18 @@ function panel(emit, form, dialogs = []) {
   const src = form === 'component'
     ? 'var ' + raw.replace(/,$/, '')
     : expand(raw).replace(/;$/, '');
-  const f = FORMS[form];
+  const f = form === 'beta' ? FORMS.statement : FORMS[form];
   const written = [];
   const requests = [];
   const SteamClient = {
     System: { OpenFileDialog: q => { requests.push(q); return Promise.resolve(dialogs.shift()); } },
     Apps: { SetAppLaunchOptions: (appid, opts) => written.push({ appid, opts }) },
   };
+  // In the flattened beta bundle, the section can be initialized after the panel declaration.
+  if (form === 'beta') {
+    const build = new Function(f.react, 'SteamClient', src + '\nconst ' + f.barrel + '="Section";return MSCXOpts;');
+    return { render: build(react, SteamClient), written, requests };
+  }
   const build = new Function(f.react, f.barrel, 'SteamClient', src + '\nreturn MSCXOpts;');
   return { render: build(react, barrel, SteamClient), written, requests };
 }

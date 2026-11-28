@@ -242,31 +242,49 @@ spawn-env:
 	@if [ ! -f dylib/tests/spawn-env.c ]; then $(call SKIP,spawn-env,dylib/tests/spawn-env.c); exit 0; fi; \
 	mkdir -p $(OUT_DIR) && \
 	$(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -std=c17 -g -O1 \
-	  -Wall -Wextra -Wno-unused-parameter -Idylib -o $(SPAWN_ENV) dylib/tests/spawn-env.c && \
+	  -Wall -Wextra -Wno-unused-parameter -Idylib -o $(SPAWN_ENV) dylib/tests/spawn-env.c dylib/util/file.c && \
 	$(SPAWN_ENV)
 
 SPAWN_LIVE := dylib/tests/spawn-live
 
 spawn-live: $(TARGET)
 	@if [ ! -d $(SPAWN_LIVE) ]; then $(call SKIP,spawn-live,$(SPAWN_LIVE)); exit 0; fi; \
-	tmp=$$(mktemp -d); trap 'rm -rf $$tmp' EXIT; mkdir -p $$tmp/sub; \
+	tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; \
+	tmp=$$(cd "$$tmp" && pwd -P) || exit 1; \
+	export HOME="$$tmp/home" STEAMGPTK_LOG_LEVEL=1; mkdir -p "$$HOME" "$$tmp/sub" || exit 1; \
+	unset SteamGameId SteamAppId STEAM_COMPAT_DATA_PATH; \
 	$(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -std=c17 -O1 -Wall -Wextra \
 	  -o $$tmp/child $(SPAWN_LIVE)/child.c || exit 1; \
 	$(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -std=c17 -O1 -Wall -Wextra \
 	  -o $$tmp/steam_osx $(SPAWN_LIVE)/driver.c || exit 1; \
 	cp $$tmp/steam_osx $$tmp/inert; cp $$tmp/child $$tmp/steam_osx_child; \
-	cp $$tmp/child $$tmp/sub/steam_osx; \
+	cp $$tmp/child $$tmp/sub/steam_osx; cp $$tmp/child "$$tmp/sub/Steam Helper"; \
 	fail=0; \
 	for spec in "inert:child:1" "steam_osx:child:0" \
-	            "steam_osx:steam_osx_child:0" "steam_osx:sub/steam_osx:1"; do \
+	            "steam_osx:steam_osx_child:0" "steam_osx:sub/steam_osx:1" "steam_osx:sub/Steam Helper:1"; do \
 		drv=$${spec%%:*}; rest=$${spec#*:}; kid=$${rest%:*}; want=$${rest##*:}; \
-		got=$$(DYLD_INSERT_LIBRARIES=$$PWD/$(TARGET) $$tmp/$$drv $$tmp/$$kid 2>/dev/null \
-		       | grep -c "^DYLD_INSERT_LIBRARIES=") || true; \
+		out=$$(DYLD_INSERT_LIBRARIES="$$PWD/$(TARGET)" "$$tmp/$$drv" "$$tmp/$$kid") || exit 1; \
+		got=$$(printf '%s\n' "$$out" | grep -Fxc "$$PWD/$(TARGET)"); \
 		if [ "$$got" != "$$want" ]; then \
 			echo "$$drv -> $$kid: insert present $$got, wanted $$want"; fail=1; fi; \
 	done; \
+	overlay="$$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/gameoverlayrenderer.dylib"; \
+	mkdir -p "$${overlay%/*}" || exit 1; \
+	printf 'int fixture_overlay;\n' | $(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) \
+	  -dynamiclib -x c -o "$$overlay" - || exit 1; \
+	export SteamAppId=620; \
+	for mode in native compat; do \
+		want=1; if [ "$$mode" = compat ]; then export STEAM_COMPAT_DATA_PATH="$$tmp/prefix"; want=0; fi; \
+		out=$$(DYLD_INSERT_LIBRARIES="$$PWD/$(TARGET)" "$$tmp/steam_osx" "$$tmp/child" \
+		       "$$PWD/$(TARGET):$$overlay") || exit 1; \
+		ran=$$(printf '%s\n' "$$out" | grep -Fxc "$$tmp/child"); \
+		hook=$$(printf '%s\n' "$$out" | grep -Fxc "$$PWD/$(TARGET)"); \
+		ov=$$(printf '%s\n' "$$out" | grep -Fxc "$$overlay"); \
+		if [ "$$ran:$$hook:$$ov" != "1:0:$$want" ]; then \
+			echo "$$mode launch: child, SteamGPTK, overlay = $$ran:$$hook:$$ov, wanted 1:0:$$want"; fail=1; fi; \
+	done; \
 	if [ $$fail -ne 0 ]; then exit 1; fi; \
-	echo "==> spawn live: the hook lands, steam_osx keeps the insert, other children do not"
+	echo "==> spawn live: native game loaded the Steam overlay, compat child ran without client libraries"
 
 APP_TESTS := app/Tests
 

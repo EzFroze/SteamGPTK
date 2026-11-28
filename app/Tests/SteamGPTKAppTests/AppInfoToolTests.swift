@@ -96,6 +96,43 @@ struct AppInfoToolTests {
         return Data(file.bytes)
     }
 
+    private static let shardTable = ["appinfo", "common", "name", "oslist"] + fields.map(\.0)
+
+    private static func shardIndex(_ key: String) -> [UInt8] {
+        var c = Cache()
+        c.u32(UInt32(shardTable.firstIndex(of: key)!))
+        return c.bytes
+    }
+
+    private static func shard(_ apps: [(UInt32, [UInt8])], recordSize: UInt32? = nil) -> Data {
+        var index = Cache()
+        var data = Cache()
+        for (appID, keys) in apps {
+            index.u32(appID)
+            index.u32(UInt32(data.bytes.count))
+            index.u32(recordSize ?? UInt32(20 + keys.count))
+            index.u32(64)
+            index.bytes.append(contentsOf: [UInt8](repeating: 0, count: 64))
+            data.bytes.append(contentsOf: [UInt8](repeating: 0, count: 20))
+            data.bytes.append(contentsOf: keys)
+        }
+        var strings = Cache()
+        for key in shardTable { strings.cstring(key) }
+        var file = Cache()
+        file.u32(0x0756_442A)
+        file.u32(1)
+        file.u32(0)
+        file.u32(256)
+        file.u32(UInt32(apps.count))
+        file.u32(UInt32(index.bytes.count))
+        file.u32(UInt32(shardTable.count))
+        file.u32(UInt32(strings.bytes.count))
+        file.u32(UInt32(data.bytes.count))
+        file.u64(0)
+        file.bytes += index.bytes + strings.bytes + data.bytes
+        return Data(file.bytes)
+    }
+
     private func read(_ cache: Data, _ appID: String) throws -> CommandResult {
         let tool = try InstallPayload.locate().appinfo
         let path = URL.temporaryDirectory.appending(path: "np-appinfo-\(UUID().uuidString).vdf")
@@ -106,6 +143,20 @@ struct AppInfoToolTests {
         #expect(
             !result.outputLost,
             "appinfo ran but its output was never collected, so every field below reads as absent")
+        return result
+    }
+
+    private func read(shards: [Data], _ appID: String) throws -> CommandResult {
+        let tool = try InstallPayload.locate().appinfo
+        let dir = URL.temporaryDirectory.appending(path: "np-appinfo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (i, shard) in shards.enumerated() {
+            try shard.write(to: dir.appending(path: String(format: "appinfo_%02x.vdf", i)))
+        }
+        let result = try Shell.run(
+            tool.path(percentEncoded: false), [dir.path(percentEncoded: false), appID])
+        #expect(!result.outputLost)
         return result
     }
 
@@ -147,6 +198,34 @@ struct AppInfoToolTests {
 
         #expect(result.status != 0)
         #expect(result.stdout.isEmpty, "a caller reading key=value lines must get none")
+    }
+
+    @Test("An appinfo folder resolves an app from whichever shard holds it")
+    func readsShardFolder() throws {
+        let other = Self.shard([(10, Self.keyData(Self.shardIndex))])
+        let result = try read(shards: [other, Self.shard([(2100, Self.keyData(Self.shardIndex))])], "2100")
+        let fields = values(result)
+
+        #expect(result.status == 0)
+        #expect(fields["clienticon"] == "0d652160dff1ab3d1352aa83c9cf14a20146519e")
+        #expect(fields["name"] == "Dark Messiah of Might & Magic")
+    }
+
+    @Test("A shard record cannot point past its shard's data", arguments: [UInt32(19), 4096, UInt32.max])
+    func refusesInvalidShardRecord(_ size: UInt32) throws {
+        let shard = Self.shard([(2100, Self.keyData(Self.shardIndex))], recordSize: size)
+        let result = try read(shards: [shard], "2100")
+
+        #expect(result.status != 0)
+        #expect(result.stdout.isEmpty)
+    }
+
+    @Test("An empty appinfo folder fails")
+    func refusesEmptyShardFolder() throws {
+        let result = try read(shards: [], "2100")
+
+        #expect(result.status != 0)
+        #expect(result.stdout.isEmpty)
     }
 
     @Test("A cache that is not a cache fails instead of printing garbage")
