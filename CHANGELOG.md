@@ -1,4 +1,4 @@
-# SteamGPTK 0.2.5 — local test build
+# SteamGPTK 0.2.5 — 2026-11-28
 
 - Read game metadata from the sharded Steam beta cache and show SteamGPTK controls in the 1795048523 Compatibility page. The first tool lookup registers SteamGPTK and refreshes the selector. The beta can still skip its compatibility pass if it reads the enabled flag immediately after login, before the first tool lookup.
 - Rebuilding the Wine prefix of a non-Steam shortcut preserves installed programs and their missing vendor registry keys in both Windows registry views.
