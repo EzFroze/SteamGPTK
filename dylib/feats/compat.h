@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <mach-o/loader.h>
 
 // Manager tool array: base pointer at TOOL_ARRAY_OFF, count at TOOL_COUNT_OFF,
 // fixed per-entry stride from np_compat_tool_stride.
@@ -62,15 +63,22 @@ bool np_compat_tool_list(const void *compat_mgr, const uint8_t **array, uint32_t
 bool np_compat_is_manager(const void *self);
 void np_compat_force_enable(void *compat_mgr);
 
+// Swaps vtable slot 0 (the enabled getter) so Steam can't read the flag while it's still 0.
+int  np_compat_bind_manager(const struct mach_header_64 *mh, intptr_t slide,
+                            uintptr_t bis_enabled);
+
 // Platform bitmask for an app. Reports 0 when the function was not resolved,
 // which reads as "cannot say" rather than as every platform at once.
-void     np_compat_set_valid_platforms_fn(uintptr_t get_valid_platforms);
-uint32_t np_compat_valid_platforms(void *compat_mgr, uint32_t appid);
+void      np_compat_set_valid_platforms_fn(uintptr_t get_valid_platforms);
+uint32_t  np_compat_valid_platforms(void *compat_mgr, uint32_t appid);
+uintptr_t np_compat_probe_platform_join(uintptr_t get_valid_platforms);
+void      np_compat_platform_join(uint64_t *x);
 
 // The tool an app will run under: user mapping if present, SteamGPTK default
 // otherwise. Goes through the same function the launch path uses.
 void  np_compat_set_find_tool_fn(uintptr_t find_tool_for_target_app);
 void *np_compat_tool_for_app(void *compat_mgr, uint32_t appid);
+bool  np_compat_resolves_no_tool(void *compat_mgr, uint32_t appid);
 
 // The tool from the client's own mapping alone, without the SteamGPTK default.
 // The properties page needs the two apart to show absence vs. choice.

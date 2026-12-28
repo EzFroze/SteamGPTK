@@ -61,7 +61,7 @@ DEPS := $(OBJS:.o=.d)
         tests-list overlay-shim overlay-shim-install overlay-shim-tests \
         overlay-shim-bench iconmaker iconcheck icon \
         appinfo helpers-install ntdll-resolve bridge runcheck compatcheck \
-        compatsvc-check scriptcheck profilecheck gamecheck activatecheck
+        compatsvc-check scriptcheck profilecheck gamecheck activatecheck rtticheck
 
 APP_PAYLOAD := app/Sources/SteamGPTKApp/Resources/payload
 
@@ -162,6 +162,15 @@ $(ANCHORCHECK): $(ANCHORCHECK_SRCS)
 anchorcheck:
 	@if [ ! -f dylib/tests/anchorcheck.c ]; then $(call SKIP,anchorcheck,dylib/tests/anchorcheck.c); exit 0; fi; \
 	$(MAKE) -s $(ANCHORCHECK) && $(ANCHORCHECK)
+
+RTTICHECK := $(OUT_DIR)/rtticheck
+
+rtticheck:
+	@mkdir -p $(OUT_DIR) && \
+	$(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -std=c17 -g -O1 \
+	  -Wall -Wextra -Wno-unused-parameter -Idylib \
+	  -o $(RTTICHECK) dylib/tests/rtticheck.c dylib/resolver/anchor.c dylib/resolver/aob.c dylib/core/macho.c && \
+	$(RTTICHECK)
 
 SIGDB_FIXTURES := dylib/tests/sigdb-fixtures
 
@@ -381,7 +390,7 @@ overlay-shim-tests: $(OVERLAY_SHIM)
 		$(call SKIP,overlay-shim-tests,$(OVERLAY_SHIM_TESTS)); exit 0; fi; \
 	mkdir -p $(OUT_DIR); \
 	fail=0; ran=0; skipped=0; \
-	for t in device bridge delivery ownership input; do \
+	for t in device bridge delivery ownership input hookrace; do \
 		for a in arm64 x86_64; do \
 			$(CC) -arch $$a $(OVERLAY_SHIM_TEST_FLAGS) -o $(OUT_DIR)/$$t.$$a \
 				$(OVERLAY_SHIM_TESTS)/$$t.m || exit 1; \
@@ -441,7 +450,7 @@ helpers-install: $(ICONMAKER) $(APPINFO)
 
 dobby:
 	@mkdir -p $(DOBBY_DIR)
-	cd $(DOBBY_DIR) && cmake $(CURDIR)/vendor/dobby \
+	cd $(DOBBY_DIR) && cmake "$(CURDIR)/vendor/dobby" \
 		-DCMAKE_OSX_ARCHITECTURES=arm64 \
 		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 		-DCMAKE_OSX_DEPLOYMENT_TARGET=$(MIN_VER) \

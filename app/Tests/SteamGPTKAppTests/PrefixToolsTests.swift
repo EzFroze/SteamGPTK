@@ -133,12 +133,17 @@ struct PrefixToolsTests {
 
     @Test("Every tool is offered under the name the loader resolves")
     func toolNamesAreBare() {
-        #expect(WineTool.allCases.map(\.rawValue) == ["winecfg", "regedit", "taskmgr"])
+        #expect(WineTool.allCases.map(\.rawValue) == ["winecfg", "regedit", "taskmgr", "joycpl"])
+        let runner = URL(filePath: "/runner")
         for tool in WineTool.allCases {
             #expect(!tool.rawValue.contains("/"), "\(tool) would not resolve as a builtin")
             #expect(!tool.rawValue.hasSuffix(".exe"))
             #expect(!tool.label.isEmpty)
         }
+        #expect(
+            WineTool.joycpl.arguments(runner: runner)
+                == ["/runner/lib/wine/x86_64-windows/control.exe", "joy.cpl"])
+        #expect(WineTool.winecfg.arguments(runner: runner) == ["winecfg"])
     }
 
     @Test("Without a runner, opening a tool says so instead of failing at exec")
@@ -152,6 +157,38 @@ struct PrefixToolsTests {
         }
         #expect(throws: StepFailure.self) {
             try PrefixTools.recreate(samplePrefix(), runner: dir)
+        }
+    }
+
+    @Test("Opening a Wine tool or running a program refuses a prefix without system.reg")
+    func refusesUnsetPrefix() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appending(path: "steamgptk-unset-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let runner = dir.appending(path: "runner")
+        for name in ["wine", "wineserver"] {
+            let file = runner.appending(path: "bin/\(name)")
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: file)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path(percentEncoded: false))
+        }
+        let library = SteamLibrary(root: dir.appending(path: "steam"))
+        let prefix = WinePrefix(appID: "220", name: "Half-Life 2", library: library, lastUsed: nil)
+        try fm.createDirectory(at: prefix.pfx, withIntermediateDirectories: true)
+        let exe = dir.appending(path: "setup.exe")
+        try Data("MZ".utf8).write(to: exe)
+
+        do {
+            try PrefixTools.launch(.winecfg, in: prefix, runner: runner)
+            Issue.record("expected launch to fail for an uninitialized prefix")
+        } catch let error as StepFailure {
+            #expect(error.detail.contains("has not been set up yet"))
+        }
+        do {
+            try PrefixTools.run(exe, in: prefix, runner: runner)
+            Issue.record("expected run to fail for an uninitialized prefix")
+        } catch let error as StepFailure {
+            #expect(error.detail.contains("has not been set up yet"))
         }
     }
 

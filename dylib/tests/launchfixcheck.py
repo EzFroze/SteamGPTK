@@ -107,15 +107,23 @@ class LaunchFixes(unittest.TestCase):
                 self.assertEqual(got, expected)
 
     def test_retina_dpi_is_not_doubled_on_every_launch(self):
-        for previous, dpi, enabled, expected in [('n', '00000060', '1', '"LogPixels"=dword:000000c0'),
-                                                  ('y', '000000c0', '1', ''),
-                                                  ('y', '000000c0', '0', '"LogPixels"=dword:00000060')]:
-            (self.pfx / 'user.reg').write_text(
-                '[Software\\\\Wine\\\\Mac Driver]\n"RetinaMode"="' + previous + '"\n'
-                '[Control Panel\\\\Desktop]\n"LogPixels"=dword:' + dpi + '\n')
-            got = self.run_helpers(['plan_logpixels'], 'plan_logpixels; printf "%s" "$dpi_value"',
-                                   STEAMGPTK_RETINA=enabled)
-            self.assertEqual(got, expected)
+        for previous, dpi, enabled, retina_dpi, expected in [
+            ('n', '00000060', '1', '', '"LogPixels"=dword:000000c0'),
+            ('y', '000000c0', '1', '', ''),
+            ('y', '000000c0', '0', '', '"LogPixels"=dword:00000060'),
+            ('n', '00000060', '1', '0', ''),
+            ('y', '000000c0', '1', '0', '"LogPixels"=dword:00000060'),
+            ('y', '00000060', '1', '0', ''),
+            ('y', '00000090', '1', '0', ''),
+            ('y', '000000c0', '0', '0', '"LogPixels"=dword:00000060'),
+        ]:
+            with self.subTest(previous=previous, dpi=dpi, enabled=enabled, retina_dpi=retina_dpi):
+                (self.pfx / 'user.reg').write_text(
+                    '[Software\\\\Wine\\\\Mac Driver]\n"RetinaMode"="' + previous + '"\n'
+                    '[Control Panel\\\\Desktop]\n"LogPixels"=dword:' + dpi + '\n')
+                got = self.run_helpers(['plan_logpixels'], 'plan_logpixels; printf "%s" "$dpi_value"',
+                                       STEAMGPTK_RETINA=enabled, STEAMGPTK_RETINA_DPI=retina_dpi)
+                self.assertEqual(got, expected)
 
     def test_registry_import_skips_only_matching_current_prefix(self):
         (self.pfx / 'system.reg').write_text('[Software\\\\Test]\n"Value"="ready"\n')
@@ -270,10 +278,45 @@ if install_bundle; then echo 'unexpected success'; exit 1; fi
                 self.assertEqual(info['CFBundleExecutable'], expected)
                 self.assertEqual(info['CFBundleIdentifier'], 'com.steamgptk.launcher.220')
                 self.assertEqual(info['LSApplicationCategoryType'], 'public.app-category.games')
+                self.assertTrue(info['UIDesignRequiresCompatibility'])
                 if expected == 'wine':
                     self.assertTrue(info['LSUIElement'])
                     self.assertTrue(info['LSHasLocalizedDisplayName'])
                     self.assertIn('Half-Life 2', (Path(env['loader_res']) / 'en.lproj/InfoPlist.strings').read_text())
+
+    def test_game_mode_preference_turns_off_and_restores(self):
+        gm = self.root / 'gm'
+        app = gm / 'Game.app'
+        app.mkdir(parents=True)
+        calls = gm / 'calls'
+        def run_gm(mode, broken=False):
+            script = '''
+np_game_mode() { [ ! -f "$BROKEN" ] || return 1; echo "$2 ${1##*/}" >> "$CALLS"; }
+apply_game_mode_preference
+'''
+            self.run_helpers(['apply_game_mode_preference'], script,
+                             loader_root=str(gm), loader_app=str(app),
+                             STEAMGPTK_GAME_MODE=mode, CALLS=str(calls),
+                             BROKEN=str(gm / 'broken'))
+        run_gm('0')
+        self.assertEqual(calls.read_text().splitlines(), ['off Game.app'])
+        self.assertEqual((gm / '.game-mode-off').read_text().strip(), str(app))
+        run_gm('1')
+        self.assertEqual(calls.read_text().splitlines(), ['off Game.app', 'on Game.app'])
+        self.assertFalse((gm / '.game-mode-off').exists())
+        run_gm('1')
+        self.assertEqual(calls.read_text().splitlines(), ['off Game.app', 'on Game.app'])
+        (gm / 'broken').touch()
+        run_gm('0')
+        self.assertFalse((gm / '.game-mode-off').exists())
+        (gm / 'broken').unlink()
+        run_gm('0')
+        (gm / 'broken').touch()
+        run_gm('1')
+        self.assertEqual((gm / '.game-mode-off').read_text().strip(), str(app))
+        (gm / 'broken').unlink()
+        run_gm('1')
+        self.assertFalse((gm / '.game-mode-off').exists())
 
     def test_free_wine_game_app_layout_and_cache_reuse(self):
         env = self.game_runner_fixture()

@@ -1,3 +1,12 @@
+# SteamGPTK 0.2.6 — 2026-12-28
+
+- Eliminate the Steam Client Beta post-logon compatibility race by binding `CCompatManager` vtable slot 0, and add macOS depot fallback detection for native macOS games that misreport only Windows in `oslist`.
+- Fix RTTI class lookup for Steam binaries with packed type names or non-unique RTTI flags, suppress the brief top-bar UI flash at Steam startup, and quote the Dobby source path in `Makefile`.
+- Fix transparent Wine window title bars on macOS 26/27 SDK via `UIDesignRequiresCompatibility`.
+- Guard Metal overlay class hooking with a lock against multithreaded hook races, and block `GCMouseInput` raw mouse movement while Steam Overlay is active.
+- Add **Quit All Running Applications** and **Game Controllers (`joy.cpl`)** to Prefixes, and refuse opening Wine tools in an uninitialized prefix before its first Steam launch.
+- Add **Don't Scale Windows DPI** (`STEAMGPTK_RETINA_DPI=0`, undoing earlier 2x `LogPixels` doubling), **DXMT Frame Rate Limit**, and **Disable macOS Game Mode** (`STEAMGPTK_GAME_MODE=0`) controls to Steam's Compatibility page.
+
 # SteamGPTK 0.2.5 — 2026-11-28
 
 - Read game metadata from the sharded Steam beta cache and show SteamGPTK controls in the 1795048523 Compatibility page. The first tool lookup registers SteamGPTK and refreshes the selector. The beta can still skip its compatibility pass if it reads the enabled flag immediately after login, before the first tool lookup.

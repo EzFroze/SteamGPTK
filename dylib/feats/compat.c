@@ -2,6 +2,10 @@
 #include "compat.h"
 #include "../util/log.h"
 #include "../util/file.h"
+#include "../util/a64.h"
+#include "../util/ptr.h"
+#include "../resolver/anchor.h"
+#include "../core/macho.h"
 
 #include <dlfcn.h>
 #include <mach/mach_vm.h>
@@ -12,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -459,6 +464,76 @@ void np_compat_force_enable(void *compat_mgr) {
                off);
 }
 
+#define MANAGER_TYPE "14CCompatManager"
+
+static uint64_t enabled_getter(void *compat_mgr) {
+    static const char once = 0;
+    if (np_log_first_hit(&once, 0))
+        NP_LOG("np_compat_bind_manager: first enabled query, the flag was %u",
+               ((const uint8_t *)compat_mgr)[np_compat_enabled_off()]);
+    np_compat_force_enable(compat_mgr);
+    return 1;
+}
+
+// LDRB W0,[X0,#flag] then RET.
+static int is_enabled_getter(uintptr_t fn) {
+    const uint32_t *w = (const uint32_t *)fn;
+    return w[0] == (0x39400000u | (np_compat_enabled_off() << 10)) && w[1] == 0xD65F03C0u;
+}
+
+static int write_slot(uintptr_t *slot, uintptr_t value) {
+    vm_address_t addr = (vm_address_t)slot;
+    vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
+                     (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS)
+        return 0;
+    size_t page_size = (size_t)getpagesize();
+    void *page = (void *)((uintptr_t)slot & ~(uintptr_t)(page_size - 1));
+    if (mprotect(page, page_size, PROT_READ | PROT_WRITE) != 0)
+        return 0;
+    *slot = value;
+    if (!(info.protection & VM_PROT_WRITE))
+        mprotect(page, page_size, PROT_READ);
+    return 1;
+}
+
+int np_compat_bind_manager(const struct mach_header_64 *mh, intptr_t slide,
+                           uintptr_t bis_enabled) {
+    uintptr_t text = 0;
+    size_t text_sz = 0;
+    if (!g_flag_known || !mh || !bis_enabled ||
+        np_get_section_containing(mh, slide, bis_enabled, &text, &text_sz) != 0)
+        return 0;
+    uintptr_t vptr = np_rtti_vptr(mh, slide, text, text_sz, MANAGER_TYPE);
+    if (!vptr) {
+        NP_WARN("np_compat_bind_manager: no %s vtable", MANAGER_TYPE);
+        return 0;
+    }
+    g_manager_type = vptr;
+
+    // Post-logon calls slot 0 once and skips the compat pass on a 0.
+    uintptr_t *slot = (uintptr_t *)vptr;
+    uintptr_t fn = *slot;
+    if (fn < text || text_sz < 2 * sizeof(uint32_t) ||
+        fn - text > text_sz - 2 * sizeof(uint32_t) || !is_enabled_getter(fn)) {
+        NP_WARN("np_compat_bind_manager: the first virtual at 0x%lx does not read the "
+                "enabled flag at 0x%x, leaving it alone", (unsigned long)fn,
+                np_compat_enabled_off());
+        return 0;
+    }
+    if (!write_slot(slot, (uintptr_t)enabled_getter)) {
+        NP_WARN("np_compat_bind_manager: the vtable at 0x%lx cannot be written",
+                (unsigned long)vptr);
+        return 0;
+    }
+    NP_LOG("np_compat_bind_manager: enabled query answered here from now on "
+           "(vtable 0x%lx, flag 0x%x)", (unsigned long)vptr, np_compat_enabled_off());
+    return 1;
+}
+
 typedef uint32_t (*fn_GetValidPlatforms)(void *compat_mgr, uint32_t appid);
 static fn_GetValidPlatforms g_get_valid_platforms;
 
@@ -472,6 +547,124 @@ uint32_t np_compat_valid_platforms(void *compat_mgr, uint32_t appid) {
     return g_get_valid_platforms(compat_mgr, appid);
 }
 
+typedef uint32_t (*fn_HasOSDepot)(void *depots, void *app, const char *os);
+typedef void     (*fn_AddOS)(void *app, const char *os);
+
+static struct {
+    fn_HasOSDepot has_depot;
+    fn_AddOS      add_os;
+    uint32_t      mgr_reg, app_reg, appid_reg, bits_reg, depots_ptr_off, depots_off;
+} g_join;
+
+// Borrowed from Steam's Linux rule: GetValidPlatforms adds macOS when an app lists only other systems but ships a macOS depot.
+uintptr_t np_compat_probe_platform_join(uintptr_t get_valid_platforms) {
+    memset(&g_join, 0, sizeof g_join);
+    if (!get_valid_platforms) return 0;
+    const uintptr_t fn = get_valid_platforms;
+    const uint32_t *w = (const uint32_t *)fn;
+
+    int end = 0;
+    while (end < 0x100 && w[end] != 0xD65F03C0u) end++;
+    if (end == 0x100) {
+        NP_WARN("np_compat_probe_platform_join: no RET in 0x%lx", (unsigned long)fn);
+        return 0;
+    }
+
+    uint32_t appid_reg = 32;
+    for (int i = 0; i < 12 && i < end && appid_reg == 32; i++) {
+        uint32_t rd, rm;
+        if (a64_mov(w[i], &rd, &rm) && rm == 1) appid_reg = rd;
+    }
+
+    int found = 0;
+    uintptr_t join = 0;
+    __typeof__(g_join) pick = {0};
+    for (int i = 8; i < end; i++) {
+        uint32_t rd = w[i] & 0x1Fu, rn = (w[i] >> 5) & 0x1Fu;
+        if ((w[i] & 0xFFFFFC00u) != 0x321D0000u || rn != rd) continue;
+        const uintptr_t at = fn + 4u * (uint32_t)(i + 1);
+
+        uintptr_t add_os;
+        uint32_t add_arg, app_reg;
+        if (!a64_bl(fn + 4u * (uint32_t)(i - 1), w[i - 1], &add_os) ||
+            !a64_mov(w[i - 2], &add_arg, &app_reg) || add_arg != 0)
+            continue;
+
+        uintptr_t has_depot = 0;
+        int depot_bl = 0;
+        uint32_t mgr_reg = 32, ptr_off = 0, off = 0;
+        for (int j = i - 3; j > 6 && j > i - 24 && !has_depot; j--) {
+            uintptr_t target;
+            if (!a64_bl(fn + 4u * (uint32_t)j, w[j], &target)) continue;
+            uint32_t base = 32, index = 32, app_arg = 32;
+            mgr_reg = 32; ptr_off = 0; off = 0;
+            for (int k = j - 1; k >= j - 6 && k >= 0; k--) {
+                uint32_t a, b, c;
+                uintptr_t t;
+                if (a64_bl(fn + 4u * (uint32_t)k, w[k], &t)) break;
+                if (a64_mov(w[k], &a, &b) && a == 1) app_arg = b;
+                else if (a64_add_reg(w[k], &a, &b, &c) && a == 0) { base = b; index = c; }
+                else if (a64_movz32(w[k], &a, &b) && a == index) off = b;
+                else if (a64_ldr_uimm(w[k], 1, &b, &a, &c) && a == base) { mgr_reg = b; ptr_off = c; }
+            }
+            if (app_arg == app_reg && mgr_reg != 32 && ptr_off && off) {
+                has_depot = target;
+                depot_bl = j;
+            }
+        }
+        if (!has_depot) continue;
+
+        uint32_t rt;
+        uintptr_t to;
+        if (!a64_cbz(fn + 4u * (uint32_t)(depot_bl + 1), w[depot_bl + 1], &rt, &to) ||
+            (w[depot_bl + 1] & 0x01000000u) || rt != 0 || to != at)
+            continue;
+        int skips = 0;
+        for (int k = 0; k < depot_bl && !skips; k++) {
+            uint32_t r, bit;
+            skips = a64_tbz(w[k], &r, &bit) && bit == 3 && a64_tbz_target(fn + 4u * (uint32_t)k, w[k]) == at;
+        }
+        if (!skips || !a64_callee_saved(mgr_reg) || !a64_callee_saved(app_reg) ||
+            !a64_callee_saved(rd))
+            continue;
+
+        found++;
+        join = at;
+        pick.has_depot      = (fn_HasOSDepot)has_depot;
+        pick.add_os         = (fn_AddOS)add_os;
+        pick.mgr_reg        = mgr_reg;
+        pick.app_reg        = app_reg;
+        pick.appid_reg      = a64_callee_saved(appid_reg) ? appid_reg : 32;
+        pick.bits_reg       = rd;
+        pick.depots_ptr_off = ptr_off;
+        pick.depots_off     = off;
+    }
+    if (found != 1) {
+        NP_WARN("np_compat_probe_platform_join: %d linux depot block(s) in 0x%lx, leaving macos alone",
+                found, (unsigned long)fn);
+        return 0;
+    }
+    g_join = pick;
+    NP_LOG("np_compat_probe_platform_join: macos depot check at 0x%lx", (unsigned long)join);
+    return join;
+}
+
+void np_compat_platform_join(uint64_t *x) {
+    if (!g_join.has_depot || !x) return;
+    uint32_t bits = (uint32_t)x[g_join.bits_reg];
+    if (bits & COMPAT_PLATFORM_MACOS) return;
+    uint64_t mgr = x[g_join.mgr_reg];
+    void *app = (void *)(uintptr_t)x[g_join.app_reg];
+    if (!np_plausible_ptr(mgr) || !app) return;
+    uint64_t depots = *(const uint64_t *)(uintptr_t)(mgr + g_join.depots_ptr_off);
+    if (!np_plausible_ptr(depots)) return;
+    if (!g_join.has_depot((void *)(uintptr_t)(depots + g_join.depots_off), app, "macos")) return;
+    g_join.add_os(app, "macos");
+    x[g_join.bits_reg] = bits | COMPAT_PLATFORM_MACOS;
+    NP_LOG("np_compat_platform_join: app %u ships a macos depot without listing macos, "
+           "adding it", g_join.appid_reg < 29 ? (uint32_t)x[g_join.appid_reg] : 0u);
+}
+
 typedef void *(*fn_FindToolForTargetApp)(void *compat_mgr, uint32_t appid);
 static fn_FindToolForTargetApp g_find_tool_for_app;
 
@@ -483,6 +676,10 @@ void *np_compat_tool_for_app(void *compat_mgr, uint32_t appid) {
     if (!g_find_tool_for_app || !compat_mgr)
         return NULL;
     return g_find_tool_for_app(compat_mgr, appid);
+}
+
+bool np_compat_resolves_no_tool(void *compat_mgr, uint32_t appid) {
+    return g_find_tool_for_app && compat_mgr && appid && !g_find_tool_for_app(compat_mgr, appid);
 }
 
 // The config argument is a tool-specific string the dropdown has no way to set, and

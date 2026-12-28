@@ -41,6 +41,7 @@ final class PrefixesModel {
         case rebuild([WinePrefix])
         case backUp([WinePrefix])
         case deleteBackups([PrefixBackup])
+        case quitAll
     }
 
     var selectedPrefix: WinePrefix? {
@@ -56,6 +57,8 @@ final class PrefixesModel {
     private let runnerArch: @Sendable () -> PrefixArch
     private let rebuild: @Sendable (WinePrefix, Bool) throws -> URL?
     private let makeBackup: @Sendable (WinePrefix) throws -> URL
+    private let findRunning: @Sendable ([WinePrefix]) -> [WinePrefix]
+    private let quitPrefix: @Sendable (WinePrefix) -> Bool
 
     init(
         libraries: @escaping @Sendable () -> [SteamLibrary] = { PrefixStore.libraries() },
@@ -65,12 +68,16 @@ final class PrefixesModel {
         },
         makeBackup: @escaping @Sendable (WinePrefix) throws -> URL = {
             try PrefixTools.backUp($0)
-        }
+        },
+        findRunning: @escaping @Sendable ([WinePrefix]) -> [WinePrefix] = { PrefixStore.running($0) },
+        quitPrefix: @escaping @Sendable (WinePrefix) -> Bool = { PrefixTools.quit($0) }
     ) {
         self.libraries = libraries
         self.runnerArch = runnerArch
         self.rebuild = rebuild
         self.makeBackup = makeBackup
+        self.findRunning = findRunning
+        self.quitPrefix = quitPrefix
     }
 
     private var loadGeneration = 0
@@ -159,6 +166,46 @@ final class PrefixesModel {
             return "Rebuilt \(rebuilt.count) prefixes. Each original is kept beside the game's "
                 + "prefix. Check that your saves are present in the games, then delete the "
                 + "backups to save space."
+        }
+    }
+
+    private(set) var checkingRunning = false
+
+    private func runningPrefixes() async -> [WinePrefix] {
+        checkingRunning = true
+        defer { checkingRunning = false }
+        let all = prefixes
+        let findRunning = findRunning
+        return await Task.detached { findRunning(all) }.value
+    }
+
+    func requestQuitAll() async {
+        guard !checkingRunning, !isBusy, pendingConfirmation == nil else { return }
+        let previous = outcome
+        forgetOutcome()
+        let found = await runningPrefixes()
+        guard !found.isEmpty else {
+            let nothing = "Nothing was running."
+            if previous == nothing { try? await Task.sleep(for: .milliseconds(250)) }
+            outcome = nothing
+            return
+        }
+        guard !isBusy, pendingConfirmation == nil else { return }
+        pendingConfirmation = .quitAll
+    }
+
+    func quitAll() async {
+        guard !checkingRunning, !isBusy else { return }
+        let running = await runningPrefixes()
+        let quit = quitPrefix
+        let done = await eachInTurn(running, { quit($0) }) { done in
+            let closed = done.filter(\.made)
+            if closed.count == 1 { return "Closed \(closed[0].prefix.title)." }
+            guard closed.count > 1 else { return nil }
+            return "Closed everything that was running."
+        }
+        if !done.contains(where: \.made), report == nil {
+            outcome = "Nothing was running."
         }
     }
 

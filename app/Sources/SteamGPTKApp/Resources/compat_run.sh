@@ -499,9 +499,10 @@ EOF
       s && $0 ~ /^"logpixels"=dword:[0-9a-f]+$/ && length($0) <= 26 { print substr($0, 19); exit }' "$WINEPREFIX/system.reg")
   dpi=$((0x${dpi:-0}))
   [ "$dpi" -gt 0 ] || dpi=96
-  if [ "$STEAMGPTK_RETINA" = "1" ]; then
+  retina_dpi="${STEAMGPTK_RETINA_DPI-${NOTPROTON_RETINA_DPI-}}"
+  if [ "$STEAMGPTK_RETINA" = "1" ] && [ "$retina_dpi" != 0 ]; then
     [ "$retina_was" = 1 ] && [ "$dpi" -ge 110 ] || [ "$dpi" -gt 2147483647 ] || new_dpi=$((dpi * 2))
-  elif [ "$retina_was" = 1 ]; then
+  elif [ "$retina_was" = 1 ] && { [ "$retina_dpi" != 0 ] || [ "$dpi" -ge 192 ]; }; then
     new_dpi=$((dpi / 2))
     [ "$new_dpi" -ge 96 ] || new_dpi=96
   fi
@@ -974,7 +975,8 @@ bundle_exec=launcher
 display_name_xml=$game_name_xml
 localized_arg=""
 uielement_arg=""
-if [ -z "$user_dllpath" ] && [ "${STEAMGPTK_GAME_MODE:-1}" != 0 ]; then
+game_mode_opt="${STEAMGPTK_GAME_MODE-${NOTPROTON_GAME_MODE-1}}"
+if [ -z "$user_dllpath" ] && [ "$game_mode_opt" != 0 ]; then
   game_runner="$loader_root/runner"
   game_app="$game_runner/lib/wine/${wine_unix##*/}/wine.app"
   bundle_exec=wine
@@ -1004,6 +1006,7 @@ cat > "$loader_contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>UIDesignRequiresCompatibility</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 $uielement_arg
 $localized_arg
@@ -1405,6 +1408,43 @@ if [ ! -f "$registered" ] || [ "$loader_app/Contents/Info.plist" -nt "$registere
     touch "$registered" 2>/dev/null || true
   fi
 fi
+np_game_mode() {
+  # shellcheck disable=SC2016 # $ is JavaScript here
+  /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation");function run(a){if(!$.NSURL.fileURLWithPath(a[0]).setResourceValueForKeyError(a[1]==="off","_NSURLApplicationPrefersGameModeDisabledKey",$()))throw "not set"}' "$1" "$2"
+}
+apply_game_mode_preference() {
+  game_mode_app="$loader_app"
+  game_mode_off="$loader_root/.game-mode-off"
+  if [ "${STEAMGPTK_GAME_MODE-${NOTPROTON_GAME_MODE-}}" = 0 ]; then
+    if np_game_mode "$game_mode_app" off >> "$log" 2>&1; then
+      grep -qxF "$game_mode_app" "$game_mode_off" 2> /dev/null || printf '%s\n' "$game_mode_app" >> "$game_mode_off"
+      echo "game mode turned off by STEAMGPTK_GAME_MODE" >> "$log" 2>&1 || true
+    else
+      echo "game mode could not be turned off" >> "$log" 2>&1 || true
+    fi
+  elif [ -s "$game_mode_off" ]; then
+    game_mode_kept=""
+    while IFS= read -r b; do
+      [ -n "$b" ] || continue
+      if [ ! -d "$b" ]; then
+        game_mode_kept="$game_mode_kept$b
+"
+      elif np_game_mode "$b" on >> "$log" 2>&1; then
+        echo "game mode turned back on" >> "$log" 2>&1 || true
+      else
+        echo "game mode could not be turned back on" >> "$log" 2>&1 || true
+        game_mode_kept="$game_mode_kept$b
+"
+      fi
+    done < "$game_mode_off"
+    if [ -n "$game_mode_kept" ]; then
+      printf '%s' "$game_mode_kept" > "$game_mode_off"
+    else
+      rm -f "$game_mode_off"
+    fi
+  fi
+}
+apply_game_mode_preference
 if [ -n "$game_runner" ]; then
   launch_game_runner "$@" > "$loader_root/steamgptk-wine.log" 2>&1 &
 else

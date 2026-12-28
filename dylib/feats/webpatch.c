@@ -201,12 +201,29 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "dx=\"\"===b||\"dxmt\"===b," \
     "sw=\"1\"===g(\"DXMT_METALFX_SPATIAL_SWAPCHAIN\")," \
     "F=\"d3d11.metalSpatialUpscaleFactor=\"," \
+    "fk=e=>/^[ \\t\\r]*d3d11\\.metalSpatialUpscaleFactor[ \\t\\r]*=/.test(e)," \
+    "FP=\"d3d11.preferredMaxFrameRate=\"," \
+    "fpk=e=>/^[ \\t\\r]*d3d11\\.preferredMaxFrameRate[ \\t\\r]*=/.test(e)," \
     "cf=g(\"DXMT_CONFIG\")," \
+    "fe=cf.split(\";\").filter(e=>e.trim())," \
+    "fx=v=>fe.filter(e=>!fk(e)).concat(v?[F+v]:[]).join(\";\")," \
+    "fxFps=v=>fe.filter(e=>!fpk(e)).concat(v?[FP+v]:[]).join(\";\")," \
+    "pf=c=>{const v=(c.split(\";\").filter(fk).pop()||\"=2\").replace(/^[^=]*=/,\"\").replace(/\"/g,\"\").trim().split(/\\s/)[0];" \
+    "return Math.max(isNaN(+v)?2:+v,1)}," \
+    "pfp=c=>{const v=(c.split(\";\").filter(fpk).pop()||\"\").replace(/^[^=]*=/,\"\").replace(/\"/g,\"\").trim().split(/\\s/)[0];" \
+    "return 0===+v?\"\":v}," \
+    "fn=pf(cf),fnFps=pfp(cf)," \
     "U=[{data:\"\",label:\"Off\"}," \
     "{data:\"1.5\",label:\"1.5x\"}," \
     "{data:\"1.72\",label:\"1.72x\"}," \
     "{data:\"2.0\",label:\"2x\"}," \
     "{data:\"3.0\",label:\"3x\"}]," \
+    "FPS=[{data:\"\",label:\"Off\"}," \
+    "{data:\"30\",label:\"30 FPS\"}," \
+    "{data:\"40\",label:\"40 FPS\"}," \
+    "{data:\"60\",label:\"60 FPS\"}," \
+    "{data:\"120\",label:\"120 FPS\"}," \
+    "{data:\"144\",label:\"144 FPS\"}]," \
     "B=[{data:\"\",label:\"Automatic\"}," \
     "{data:\"d3dmetal\",label:\"D3DMetal\"}," \
     "{data:\"dxmt\",label:\"DXMT\"}," \
@@ -228,15 +245,26 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "\"dxmt\"===b&&T([\"DXMT_ENABLE_NVEXT\"],\"DLSS\",\"1\")," \
     "T([\"ROSETTA_ADVERTISE_AVX\"],\"Advertise AVX2 to Rosetta\",\"1\",\"0\")," \
     "T([\"WINEMSYNC\"],\"MSync\",\"1\",\"0\")," \
-    "T([\"STEAMGPTK_RETINA\"],\"High Resolution\",\"1\",\"0\")" \
+    "T([\"STEAMGPTK_RETINA\"],\"High Resolution\",\"1\",\"0\")," \
+    "(0," RT ".jsx)(" BARREL ".Yh,{className:\"MSCXRow\",label:\"Don't Scale Windows DPI (Fixes games that only offer low resolutions when High Resolution is on)\"," \
+    "checked:\"0\"===g(\"STEAMGPTK_RETINA_DPI\"),onChange:v=>s([[\"STEAMGPTK_RETINA_DPI\",v?\"0\":\"\"]])},\"STEAMGPTK_RETINA_DPI\")" \
     "]},\"gfx\")," \
     "dx&&(0," RT ".jsx)(" BARREL ".XY," \
     "{label:\"MetalFX Upscaling (Samples from the resolution the game is set to)\"," \
     "children:(0," RT ".jsx)(" BARREL ".m,{rgOptions:U,\"aria-label\":\"MetalFX upscaling factor\"," \
-    "selectedOption:sw?(0===cf.indexOf(F)?cf.slice(F.length):\"2.0\"):\"\"," \
-    "onChange:v=>s(v.data?[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"1\"],[\"DXMT_CONFIG\",F+v.data]]" \
-    ":[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"\"],[\"DXMT_CONFIG\",\"\"]])})},\"usf\")" \
-    ",exe]})})}"
+    "selectedOption:sw?(U.find(u=>u.data&&+u.data===fn)||{data:String(fn)}).data:\"\"," \
+    "onChange:v=>s(v.data?[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"1\"],[\"DXMT_CONFIG\",fx(v.data)]]" \
+    ":[[\"DXMT_METALFX_SPATIAL_SWAPCHAIN\",\"\"],[\"DXMT_CONFIG\",fx(\"\")]])})},\"usf\")," \
+    "dx&&(0," RT ".jsx)(" BARREL ".XY," \
+    "{label:\"DXMT Frame Rate Limit\"," \
+    "children:(0," RT ".jsx)(" BARREL ".m,{rgOptions:FPS,\"aria-label\":\"DXMT frame rate limit\"," \
+    "selectedOption:(FPS.find(u=>u.data===fnFps)||{data:fnFps}).data," \
+    "onChange:v=>s([[\"DXMT_CONFIG\",fxFps(v.data)]])})},\"fps\")," \
+    "ours&&(0," RT ".jsxs)(" BARREL ".XY,{label:\"Miscellaneous\",children:[" \
+    "(0," RT ".jsx)(" BARREL ".Yh,{className:\"MSCXRow\",label:\"Disable macOS Game Mode\"," \
+    "checked:\"0\"===g(\"STEAMGPTK_GAME_MODE\"),onChange:v=>s([[\"STEAMGPTK_GAME_MODE\",v?\"0\":\"\"]])},\"STEAMGPTK_GAME_MODE\")" \
+    "]},\"misc\")," \
+    "exe]})})}"
 
 // The beta imports individual controls instead of a component namespace. Use
 // its existing settings section and standard form controls in the same React tree.
@@ -368,6 +396,11 @@ static const np_gate_t g_fixes[] = {
       "(`#AddNonSteam_Filter_Exe_MacOS`),rFilePatterns:[`*.app`,`*.exe`]", 1 },
     { "{strFileTypeName:`Image Files (*.tga,*.png)`,rFilePatterns:[`*.tga`,`*.png`]}",
       "{strFileTypeName:`Image Files (*.tga,*.png,*.exe)`,rFilePatterns:[`*.tga`,`*.png`,`*.exe`]}", 1 },
+    // Workaround for a Steam UI bug that causes the top bar to briefly flash after startup.
+    { "(\"small_mode\")," NP_C1 "=!" NP_C2 "||" NP_C3 "," NP_C4 "=" NP_C1 "," NP_C5 "=200,",
+      "(\"small_mode\")," NP_C1 "=!" NP_C2 "||" NP_C3 "," NP_C4 "=!!0," NP_C5 "=200,", 1 },
+    { "(`small_mode`)," NP_C1 "=!" NP_C2 "||" NP_C3 "," NP_C4 "=" NP_C1 "," NP_C5 "=200,",
+      "(`small_mode`)," NP_C1 "=!" NP_C2 "||" NP_C3 "," NP_C4 "=!!0," NP_C5 "=200,", 1 },
 };
 #define NP_FIX_COUNT (sizeof(g_fixes) / sizeof(g_fixes[0]))
 

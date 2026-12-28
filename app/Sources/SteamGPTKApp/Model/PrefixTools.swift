@@ -10,12 +10,23 @@ enum WineTool: String, CaseIterable, Sendable {
     case winecfg
     case regedit
     case taskmgr
+    case joycpl
 
     var label: String {
         switch self {
         case .winecfg: "Wine Configuration"
         case .regedit: "Registry Editor"
         case .taskmgr: "Task Manager"
+        case .joycpl: "Game Controllers"
+        }
+    }
+
+    func arguments(runner: URL) -> [String] {
+        switch self {
+        case .joycpl:
+            [runner.appending(path: "lib/wine/x86_64-windows/control.exe").path(percentEncoded: false), "joy.cpl"]
+        default:
+            [rawValue]
         }
     }
 }
@@ -100,6 +111,13 @@ enum PrefixTools {
                 detail: "\(prefix.title) has no prefix at \(prefix.pfx.path(percentEncoded: false))."
             )
         }
+        let registry = prefix.pfx.appending(path: "system.reg")
+        guard FileManager.default.fileExists(atPath: registry.path(percentEncoded: false)) else {
+            throw StepFailure(
+                step: step,
+                detail: "\(prefix.title) has not been set up yet. Launch the game from Steam first."
+            )
+        }
         return loader
     }
 
@@ -107,9 +125,38 @@ enum PrefixTools {
         let loader = try readyLoader(step: "Open \(tool.label)", prefix: prefix, runner: runner)
         try Shell.detach(
             loader.path(percentEncoded: false),
-            [tool.rawValue],
+            tool.arguments(runner: runner),
             environment: environment(prefix: prefix, runner: runner)
         )
+    }
+
+    static func quit(
+        _ prefix: WinePrefix,
+        runner: URL = SupportPaths.currentRunner,
+        root: URL = PrefixStore.serverRoot,
+        lsof: String = "/usr/sbin/lsof",
+        wait: TimeInterval = 5
+    ) -> Bool {
+        guard let dir = PrefixStore.serverDirectory(of: prefix, root: root),
+            !PrefixStore.serverProcesses(in: dir, lsof: lsof).isEmpty
+        else { return false }
+        let server = layout(runner: runner).server
+        if FileManager.default.isExecutableFile(atPath: server.path(percentEncoded: false)) {
+            _ = try? Shell.run(
+                server.path(percentEncoded: false), ["-k"],
+                environment: environment(prefix: prefix, runner: runner))
+        }
+        let deadline = Date.now.addingTimeInterval(wait)
+        var left = PrefixStore.serverProcesses(in: dir, lsof: lsof)
+        while !left.isEmpty, Date.now < deadline {
+            Thread.sleep(forTimeInterval: 0.25)
+            left = PrefixStore.serverProcesses(in: dir, lsof: lsof)
+        }
+        for pid in left { kill(pid, SIGKILL) }
+        if !left.isEmpty {
+            AppLog.note("quit \(prefix.appID) killed \(left.map(String.init).joined(separator: " "))")
+        }
+        return true
     }
 
     static func run(

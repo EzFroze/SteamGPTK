@@ -136,11 +136,14 @@ int np_hooks_install_all(const struct mach_header_64 *mh, intptr_t slide,
     if (np_get_section_containing(mh, slide, bis_enabled, &text, &text_size) == 0)
         manager_type = np_rtti_vptr(mh, slide, text, text_size, "14CCompatManager");
     np_compat_set_client_layout(tool_layout, np_compat_probe_enabled_off(bis_enabled), manager_type);
+    np_compat_bind_manager(mh, slide, bis_enabled);
+    uintptr_t get_valid_platforms = np_lookup_address(resolved, "CCompatManager::GetValidPlatforms");
+    np_hooks_compat_bind_platform_join(get_valid_platforms);
     if (!tool_layout)
         NP_WARN("compat: unrecognized tool record, skipping SteamGPTK tool integration");
     np_hooks_compat_set_helpers(
         register_tool,
-        np_lookup_address(resolved, "CCompatManager::GetValidPlatforms"),
+        get_valid_platforms,
         np_lookup_address(resolved, "CCompatManager::FindToolForTargetApp"),
         np_lookup_address(resolved, "CCompatManager::SetCompatToolMapping"),
         np_lookup_address(resolved, "CCompatManager::FindMapping"),
